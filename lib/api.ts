@@ -1,0 +1,188 @@
+import type {
+  AuthUser,
+  Bucket,
+  ChatMessage,
+  LeaderboardResponse,
+  MatchDetailPayload,
+  MatchSummary,
+  MyPrediction,
+  WireBall,
+} from './types';
+
+export class ApiClientError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly retryAfterSeconds?: number;
+  readonly details?: unknown;
+
+  constructor(status: number, code: string, message: string, retryAfterSeconds?: number, details?: unknown) {
+    super(message);
+    this.name = 'ApiClientError';
+    this.status = status;
+    this.code = code;
+    this.retryAfterSeconds = retryAfterSeconds;
+    this.details = details;
+  }
+}
+
+interface RequestOptions {
+  method?: string;
+  token?: string | null;
+  body?: unknown;
+  signal?: AbortSignal;
+}
+
+async function request<T>(path: string, options: RequestOptions = {}): Promise<T> {
+  const headers: Record<string, string> = { Accept: 'application/json' };
+  if (options.body !== undefined) headers['Content-Type'] = 'application/json';
+  if (options.token) headers.Authorization = `Bearer ${options.token}`;
+
+  let res: Response;
+  try {
+    res = await fetch(path, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+      signal: options.signal,
+      cache: 'no-store',
+    });
+  } catch (err) {
+    if ((err as { name?: string })?.name === 'AbortError') throw err;
+    throw new ApiClientError(
+      0,
+      'NETWORK_ERROR',
+      'Network error — check your connection and try again.',
+    );
+  }
+
+  let data: unknown = null;
+  const text = await res.text();
+  if (text) {
+    try {
+      data = JSON.parse(text);
+    } catch {
+      data = null;
+    }
+  }
+
+  if (!res.ok) {
+    const body = (data ?? {}) as {
+      error?: unknown;
+      message?: unknown;
+      retryAfterSeconds?: unknown;
+      details?: { retryAfterSeconds?: unknown } | unknown;
+    };
+    const retryRaw =
+      body.retryAfterSeconds ??
+      (body.details as { retryAfterSeconds?: unknown } | undefined)?.retryAfterSeconds ??
+      res.headers.get('retry-after');
+    const retry = Number(retryRaw);
+    const code = typeof body.error === 'string' ? body.error : 'REQUEST_FAILED';
+    const message =
+      typeof body.message === 'string' && body.message
+        ? body.message
+        : `Request failed (${res.status}).`;
+    throw new ApiClientError(
+      res.status,
+      code,
+      message,
+      Number.isFinite(retry) && retry > 0 ? retry : undefined,
+      data,
+    );
+  }
+
+  return data as T;
+}
+
+export interface AuthResponse {
+  token: string;
+  user: AuthUser;
+}
+
+export function signup(input: { email: string; password: string; name: string }): Promise<AuthResponse> {
+  return request<AuthResponse>('/api/auth/signup', { method: 'POST', body: input });
+}
+
+export function login(input: { email: string; password: string }): Promise<AuthResponse> {
+  return request<AuthResponse>('/api/auth/login', { method: 'POST', body: input });
+}
+
+export async function getMe(token: string): Promise<AuthUser> {
+  const res = await request<{ user: AuthUser }>('/api/auth/me', { token });
+  return res.user;
+}
+
+export interface MatchDetailResponse {
+  match: MatchDetailPayload;
+}
+
+export function getMatchDetail(matchId: string): Promise<MatchDetailResponse> {
+  return request<MatchDetailResponse>(`/api/matches/${encodeURIComponent(matchId)}`);
+}
+
+export function getMatches(): Promise<{ matches: MatchSummary[] }> {
+  return request<{ matches: MatchSummary[] }>('/api/matches');
+}
+
+export function getBallsSince(matchId: string, since: number, limit = 200): Promise<{ balls: WireBall[] }> {
+  return request<{ balls: WireBall[] }>(
+    `/api/matches/${encodeURIComponent(matchId)}/balls?since=${since}&limit=${limit}`,
+  );
+}
+
+export function placePrediction(
+  matchId: string,
+  token: string,
+  body: { innings: number; over: number; bucket: Bucket },
+): Promise<{ prediction: { id: number; innings: number; over: number; bucket: Bucket; status: string; createdAt: string } }> {
+  return request(`/api/matches/${encodeURIComponent(matchId)}/predictions`, {
+    method: 'POST',
+    token,
+    body,
+  });
+}
+
+export async function getMyPredictions(matchId: string, token: string): Promise<MyPrediction[]> {
+  const res = await request<{ predictions: MyPrediction[] }>(
+    `/api/matches/${encodeURIComponent(matchId)}/predictions`,
+    { token },
+  );
+  return res.predictions;
+}
+
+export function getLeaderboard(matchId: string, token?: string | null): Promise<LeaderboardResponse> {
+  return request<LeaderboardResponse>(`/api/matches/${encodeURIComponent(matchId)}/leaderboard`, {
+    token,
+  });
+}
+
+export async function sendChat(matchId: string, token: string, text: string): Promise<ChatMessage> {
+  const res = await request<{ message: ChatMessage }>(
+    `/api/matches/${encodeURIComponent(matchId)}/chat`,
+    { method: 'POST', token, body: { text } },
+  );
+  return res.message;
+}
+
+export async function getChat(matchId: string, limit = 60): Promise<ChatMessage[]> {
+  const res = await request<{ messages: ChatMessage[] }>(
+    `/api/matches/${encodeURIComponent(matchId)}/chat?limit=${limit}`,
+  );
+  return res.messages;
+}
+
+export async function askMatch(matchId: string, question: string): Promise<string> {
+  const res = await request<{ answer: string }>(`/api/matches/${encodeURIComponent(matchId)}/ask`, {
+    method: 'POST',
+    body: { question },
+  });
+  return res.answer;
+}
+
+export async function simulateBall(matchId: string, token: string): Promise<WireBall> {
+  const res = await request<{ ball: WireBall }>(
+    `/api/matches/${encodeURIComponent(matchId)}/simulate`,
+    { method: 'POST', token, body: {} },
+  );
+  return res.ball;
+}

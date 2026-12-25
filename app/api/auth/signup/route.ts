@@ -1,0 +1,22 @@
+import { createUser, signToken, toPublicUser } from '@/server/auth';
+import { handle, json, readJsonBody } from '@/server/http';
+import { signupSchema } from '@/server/validation';
+
+export const dynamic = 'force-dynamic';
+export const runtime = 'nodejs';
+
+/** POST /api/auth/signup {email, password, name} -> 201 {token, user}. Always creates a fan. */
+export async function POST(req: Request): Promise<Response> {
+  return handle(async () => {
+    const input = signupSchema.parse(await readJsonBody(req));
+    const created = await createUser({
+      email: input.email,
+      password: input.password,
+      name: input.name,
+      role: 'fan',
+    });
+    const user = toPublicUser(created);
+    const token = await signToken(user);
+    return json({ token, user }, { status: 201 });
+  });
+}

@@ -1,0 +1,31 @@
+# dependencies
+node_modules/
+
+# build output
+.next/
+out/
+dist/
+dist-server/
+coverage/
+*.tsbuildinfo
+
+# env & secrets (never commit real keys)
+.env
+.env.*
+!.env.example
+deploy/.env*
+
+# logs
+*.log
+npm-debug.log*
+logs/
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+
+# personal brief / plan — must never enter the public repo
+context.txt
+PLAN_*.md

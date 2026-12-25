@@ -1,0 +1,50 @@
+{
+  "name": "krikbuzz-live",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Krikbuzz Live — real-time cricket match centre with grounded AI (Next.js 16 + custom Node WS server + Postgres + Redis + Gemini).",
+  "scripts": {
+    "dev": "tsx server/server.ts",
+    "build:next": "next build",
+    "build:server": "node scripts/build-server.mjs",
+    "build": "npm run build:next && npm run build:server",
+    "start": "cross-env NODE_ENV=production node dist-server/server.mjs",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "typecheck": "tsc --noEmit",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "db:seed": "tsx scripts/seed.ts",
+    "loadtest": "tsx scripts/loadtest-realtime.ts",
+    "verify:live": "tsx scripts/verify-live.ts"
+  },
+  "dependencies": {
+    "@google/genai": "^3.12.0",
+    "bcryptjs": "^3.0.3",
+    "dotenv": "^18.0.10",
+    "ioredis": "^6.2.0",
+    "jose": "^6.3.1",
+    "lucide-react": "^1.96.0",
+    "next": "16.5.3",
+    "pg": "^8.23.1",
+    "react": "19.3.1",
+    "react-dom": "19.3.1",
+    "ws": "^8.23.4",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^26.6.12",
+    "@types/pg": "^8.23.1",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0",
+    "@types/ws": "^8.18.2",
+    "cross-env": "^10.1.0",
+    "esbuild": "^0.28.2",
+    "postcss": "^8.5.35",
+    "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.16",
+    "typescript": "^7.1.2",
+    "vitest": "^5.1.2"
+  }
+}
