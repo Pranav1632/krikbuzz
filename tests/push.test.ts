@@ -38,9 +38,11 @@ vi.mock('web-push', () => ({
 }));
 
 const VALID_SUBSCRIPTION = {
-  endpoint: 'https://push.example.test/send/abc123',
+  endpoint: 'https://fcm.googleapis.com/fcm/send/abc123',
   keys: { p256dh: 'p256dh-key-value', auth: 'auth-secret-value' },
 };
+const WRAPPED_ENDPOINT = 'https://updates.push.services.mozilla.com/wpush/v2/wrapped';
+const STALE_ENDPOINT = 'https://fcm.googleapis.com/fcm/send/stale';
 
 function configureVapid(): void {
   process.env.VAPID_PUBLIC_KEY = 'test-vapid-public-key';
@@ -126,12 +128,31 @@ describe('Web Push API', () => {
     expect(apiErrorCode(await readJson(unconfigured))).toBe('PUSH_NOT_CONFIGURED');
 
     configureVapid();
-    const badEndpoint = await subscribeViaApi(fan, {
-      ...VALID_SUBSCRIPTION,
-      endpoint: 'http://insecure.example.test/abc',
-    });
-    expect(badEndpoint.status).toBe(400);
-    expect(apiErrorCode(await readJson(badEndpoint))).toBe('VALIDATION_ERROR');
+    const badEndpoints = [
+      'http://fcm.googleapis.com/fcm/send/insecure',
+      'https://localhost/push',
+      'https://127.0.0.1/push',
+      'https://169.254.169.254/latest/meta-data',
+      'https://10.0.0.1/internal',
+      'https://evil.example.test/send/abc',
+      'https://fcm.googleapis.com.evil.example/send/abc',
+      'https://user:pass@fcm.googleapis.com/fcm/send/abc',
+    ];
+    for (const endpoint of badEndpoints) {
+      const badEndpoint = await subscribeViaApi(fan, { ...VALID_SUBSCRIPTION, endpoint });
+      expect(badEndpoint.status, endpoint).toBe(400);
+      expect(apiErrorCode(await readJson(badEndpoint))).toBe('VALIDATION_ERROR');
+    }
+
+    const validHosts = [
+      'https://wns2-bl2p.notify.windows.com/w/?token=abc',
+      'https://web.push.apple.com/QAbc123',
+      'https://android.googleapis.com/gcm/send/xyz',
+    ];
+    for (const endpoint of validHosts) {
+      const ok = await subscribeViaApi(fan, { ...VALID_SUBSCRIPTION, endpoint });
+      expect(ok.status, endpoint).toBe(201);
+    }
 
     const missingKeys = await subscribeViaApi(fan, { endpoint: VALID_SUBSCRIPTION.endpoint, keys: {} });
     expect(missingKeys.status).toBe(400);
@@ -179,7 +200,7 @@ describe('Web Push API', () => {
     const wrapped = await subscribeRoute.POST(
       jsonReq('/api/push/subscribe', {
         token: fanB.token,
-        body: { subscription: { endpoint: 'https://push.example.test/send/wrapped', keys: VALID_SUBSCRIPTION.keys } },
+        body: { subscription: { endpoint: WRAPPED_ENDPOINT, keys: VALID_SUBSCRIPTION.keys } },
       }),
       ctx('demo'),
     );
@@ -207,7 +228,7 @@ describe('Web Push API', () => {
     expect(await readJson(owner)).toEqual({ ok: true, removed: true });
 
     const remaining = await query<{ endpoint: string }>(`SELECT endpoint FROM push_subscriptions`);
-    expect(remaining.rows.map((row) => row.endpoint)).toEqual(['https://push.example.test/send/wrapped']);
+    expect(remaining.rows.map((row) => row.endpoint)).toEqual([WRAPPED_ENDPOINT]);
   });
 });
 
@@ -216,7 +237,7 @@ describe('wicket push payload + delivery', () => {
     const payload = buildWicketPush('demo', wicketBall());
     expect(payload.title).toContain('Wicket');
     expect(payload.body).toBe('Arjun Sharma caught — 45/2 (1.5 ov)');
-    expect(payload.url).toBe('/');
+    expect(payload.url).toBe('/match/demo');
     expect(payload.tag).toBe('wicket-demo-12');
     expect(payload.matchId).toBe('demo');
     expect(payload.seq).toBe(12);
@@ -236,7 +257,7 @@ describe('wicket push payload + delivery', () => {
     const fan = await signupFan('pushsend', 'Push Send');
     await subscribeViaApi(fan, VALID_SUBSCRIPTION);
     await subscribeViaApi(fan, {
-      endpoint: 'https://push.example.test/send/stale',
+      endpoint: STALE_ENDPOINT,
       keys: { p256dh: 'stale-p256dh', auth: 'stale-auth' },
     });
 
@@ -260,7 +281,7 @@ describe('wicket push payload + delivery', () => {
     const payload = JSON.parse(String(call?.[1])) as { title: string; body: string; url: string; tag: string };
     expect(payload.title).toContain('Wicket');
     expect(payload.body).toBe('Arjun Sharma caught — 45/2 (1.5 ov)');
-    expect(payload.url).toBe('/');
+    expect(payload.url).toBe('/match/demo');
     expect(call?.[2]).toMatchObject({ TTL: 600, urgency: 'high', timeout: 3000 });
 
     const remaining = await query<{ endpoint: string }>(`SELECT endpoint FROM push_subscriptions`);

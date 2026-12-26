@@ -68,10 +68,16 @@ export async function loginAs(email: string, password: string): Promise<FullAuth
   return readJson<FullAuth>(res);
 }
 
+let nextTestFanIp = 1;
+
 export async function signupFan(tag: string, name = 'Test Fan'): Promise<FullAuth> {
   const email = `${tag}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}@test.local`;
+  const ip = `198.51.100.${((nextTestFanIp++ - 1) % 250) + 1}`;
   const res = await signupRoute.POST(
-    jsonReq('/api/auth/signup', { body: { email, password: 'Passw0rd!', name } }),
+    jsonReq('/api/auth/signup', {
+      body: { email, password: 'Passw0rd!', name },
+      headers: { 'x-forwarded-for': ip },
+    }),
   );
   if (res.status !== 201) throw new Error(`signup failed for ${email}: ${res.status}`);
   return readJson<FullAuth>(res);

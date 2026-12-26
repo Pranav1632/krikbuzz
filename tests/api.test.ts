@@ -5,6 +5,7 @@ import { whenCommentaryIdle } from '@/server/services/commentary';
 import { simulateNextBall } from '@/server/services/ballService';
 import { listSummaries } from '@/server/services/summaryService';
 import { CANONICAL_REFUSAL } from '@/server/services/askService';
+import { resetMemoryRateLimits } from '@/server/services/rateLimit';
 import { allowedNumbersForBall, allowedNumbersForFacts, isGroundedText } from '@/server/llm/validators';
 import * as healthRoute from '@/app/api/health/route';
 import * as signupRoute from '@/app/api/auth/signup/route';
@@ -35,6 +36,7 @@ import {
 const RNG_SINGLE = () => 0.4; // picks the "1 run" outcome on every delivery
 
 beforeEach(async () => {
+  resetMemoryRateLimits();
   await resetDb();
 });
 
@@ -712,6 +714,48 @@ describe('POST /api/matches/:id/ask (grounded AI, mock LLM)', () => {
     expect(blank.status).toBe(400);
     const tooLong = await ask('a'.repeat(301));
     expect(tooLong.status).toBe(400);
+  });
+
+  it('rate-limits public ask, login, and signup endpoints with 429 + Retry-After', async () => {
+    for (let i = 0; i < 12; i += 1) {
+      const ok = await askRoute.POST(
+        jsonReq('/api/matches/demo/ask', {
+          body: { question: "What's the current score?" },
+          headers: { 'x-forwarded-for': '203.0.113.10' },
+        }),
+        ctx('demo'),
+      );
+      expect(ok.status).toBe(200);
+    }
+    const blockedAsk = await askRoute.POST(
+      jsonReq('/api/matches/demo/ask', {
+        body: { question: "What's the current score?" },
+        headers: { 'x-forwarded-for': '203.0.113.10' },
+      }),
+      ctx('demo'),
+    );
+    expect(blockedAsk.status).toBe(429);
+    expect(blockedAsk.headers.get('retry-after')).toBeTruthy();
+    expect(apiErrorCode(await readJson(blockedAsk))).toBe('RATE_LIMITED');
+
+    for (let i = 0; i < 5; i += 1) {
+      const res = await signupRoute.POST(
+        jsonReq('/api/auth/signup', {
+          body: { email: `rl${i}@test.local`, password: 'password123', name: `RL ${i}` },
+          headers: { 'x-forwarded-for': '203.0.113.11' },
+        }),
+      );
+      expect(res.status).toBe(201);
+    }
+    const blockedSignup = await signupRoute.POST(
+      jsonReq('/api/auth/signup', {
+        body: { email: 'rl5@test.local', password: 'password123', name: 'RL 5' },
+        headers: { 'x-forwarded-for': '203.0.113.11' },
+      }),
+    );
+    expect(blockedSignup.status).toBe(429);
+    expect(blockedSignup.headers.get('retry-after')).toBeTruthy();
+    expect(apiErrorCode(await readJson(blockedSignup))).toBe('RATE_LIMITED');
   });
 });
 
