@@ -628,21 +628,21 @@ All interactive controls keep visible focus rings, `aria-label`s and stable ids 
 
 ### 13.1 Two-instance cluster
 
-- `WEB_CONCURRENCY=2`: cluster primary sets `cluster.schedulingPolicy = SCHED_RR` and forks two workers; each has Next.js + WS hub + simulator loop + pollers.
+- `WEB_CONCURRENCY=2`: cluster primary sets `cluster.schedulingPolicy = SCHED_RR` and forks two workers; each has Next.js + WS hub + simulator loop (lease-elected).
 - **Event bus:** `RedisBus` publishes each event once to `krikbuzz:events`; every worker fans it out locally; publisher dispatches locally first. `LocalBus` when Redis is not configured.
 - **Single simulator writer:** Redis lease + `FOR UPDATE` + `UNIQUE(seq)`.
-- **Shared rate limit:** chat counters in Redis.
-- **Live/news pollers in each worker:** Cricbuzz fetches are small and coalesced by single-flight caches; DB writes are idempotent upserts guarded by `change_seq`/signature checks. For very large deployments these move behind the leader lease or a separate worker (see roadmap).
-- Verified earlier on 2 workers: 12 WS clients split 6/6, all received the same 4 balls; `verify:live` 44/44. Latest single-instance numbers are in `docs/TEST_RESULTS.md`.
+- **Shared rate limit:** chat, ask, login, and signup sliding-window counters share Redis Lua scripts (`server/services/rateLimit.ts`).
+- **Single-poller live/news runtime:** `isFeedPollerWorker()` gates `startLivePoller()` and `startNewsPoller()` to worker `#0` (or single-process mode). Worker `#0` writes normalised live scores into **Redis L2** (`krikbuzz:live:list:v1`), diffs match signatures before writing Postgres (`PERSIST_CONCURRENCY=4`), and publishes `live_update` events to power **`GET /api/live/stream` (SSE)** across every worker. Non-leader workers read Redis L2 before touching upstream. News claims pending rows atomically via **`FOR UPDATE SKIP LOCKED`** (`processing` state + 2-minute crash recovery) with cross-source title dedupe.
+- Verified earlier on 2 workers: 12 WS clients split 6/6, all received the same 4 balls; latest hardened single-instance 2 s cadence numbers are in `docs/TEST_RESULTS.md` (`verify:live` 44/44, `loadtest` 50/50, 350 deliveries, p95 33 ms).
 
 ### 13.2 Production deployment artifacts
 
 | File | Role |
 |---|---|
-| `Dockerfile` | Multi-stage Node 22 image: `npm ci` -> `npm run build` -> prune dev -> non-root `nextjs` user -> runs `dist-server/server.mjs`; healthcheck hits `/api/health` |
-| `deploy/docker-compose.prod.yml` | Caddy (80/443, automatic HTTPS) + app (built image, `WEB_CONCURRENCY=2`, private Redis) ; Postgres external (Supabase pooled URL) |
-| `deploy/Caddyfile` | `reverse_proxy app:3000` (WebSocket upgrade forwarded), HSTS + security headers, `/sw.js` no-store |
-| `deploy/env.production.example` | Production env template with placeholders (JWT_SECRET, admin creds, Supabase URL, Plan2API key, VAPID keys, SIM_TARGET_MS, PUBLIC_URL, DOMAIN/ACME_EMAIL) |
+| `Dockerfile` | Multi-stage Node 22 image: `npm ci` -> `npm run build` -> prune dev -> `--chown=nextjs:nodejs` copies -> non-root `nextjs` user -> runs `dist-server/server.mjs`; healthcheck hits `/api/health` |
+| `deploy/docker-compose.prod.yml` | Caddy (80/443, automatic HTTPS) + app (built image, `WEB_CONCURRENCY=2`, private Redis) ; Postgres external (Supabase pooled URL). Run from `deploy/` so `DOMAIN`/`ACME_EMAIL` interpolate |
+| `deploy/Caddyfile` | `handle @sse` (`flush_interval -1` for `/api/live/stream`) + fallback `handle` `reverse_proxy app:3000` (WS upgrade forwarded), HSTS + security headers, `/sw.js` no-store |
+| `deploy/env.production.example` | Production env template with placeholders (`SIM_TARGET_MS=2000`, JWT_SECRET, admin creds, Supabase URL, Plan2API key, VAPID keys, optional rate/WS/SSL/retry knobs) |
 | `deploy/oracle-setup.md` | Step-by-step Oracle Cloud Always Free ARM VM + Supabase + DNS + compose runbook |
 | `.github/workflows/ci.yml` | CI on push/PR: Postgres 16 service on 5433, `npm ci`, typecheck, `npm test` (mock LLM), `npm run build` |
 
@@ -655,14 +655,16 @@ All interactive controls keep visible focus rings, `aria-label`s and stable ids 
 | Role enforcement | `withAuth` / `withAdmin` wrappers; fan tokens get `403 FORBIDDEN` on `simulate`; signup always creates `fan` |
 | Input validation | Zod schemas + manual checks for `since`/`limit`; bounded lengths (chat <= 300, question <= 300, WS payload capped) |
 | SQL injection | Parameterised queries everywhere |
-| Abuse / spam | Redis sliding-window chat limit, blocklist + optional AI moderation, `Retry-After` on 429 |
-| WS abuse | `since` validation, rooms only for existing matches, 1 MB buffered cap -> `1013`, 30 s heartbeat, malformed frames ignored |
+| Abuse / spam | Redis sliding-window rate limits on chat (`5/10 s`), ask (`12/min`), login (`10/min` per IP+email), and signup (`5/10 min` per IP) returning `429 RATE_LIMITED` + `Retry-After`; hardened blocklist (NFKC, zero-width stripping, spaced-letter collapse) + optional AI moderation |
+| Push SSRF | `validatePushEndpoint` requires HTTPS, blocks localhost/private/link-local/IP literals, and allowlists standard Web Push service hostnames; wicket alerts deep-link to `/match/<matchId>` |
+| DB TLS & retention | Postgres verifies TLS certificates by default (`DATABASE_SSL_INSECURE=true` opt-out only); `runGlobalRetention()` prunes old `news_articles`, stale completed `live_matches`, and `moderation_events` |
+| WS abuse | `since` validation, 30 s `matchExists` cache, production `Origin` check (`PUBLIC_URL`, same-host, `WS_ALLOW_ORIGINS`, empty allowed for CLI/tests), per-IP concurrent cap (`WS_MAX_CONNECTIONS_PER_IP`, default 200), 1 MB buffered cap -> `1013`, 30 s heartbeat, malformed frames ignored |
 | Upstream scraping | User-Agent + timeouts + circuit breaker; scraped text/HTML never injected as HTML; news links open externally with `rel="noopener noreferrer"`; images rendered via `<img>` with fixed alt/fallback |
 | Secrets | `.env` git-ignored; only `.env.example` and `deploy/env.production.example` (placeholders) tracked; API keys and VAPID private key are server-side only |
 | PII in moderation | Blocked text is not stored; only category/source audit metadata |
 | Headers / transport | Caddy: HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options: DENY`; HTTPS + WSS same origin |
 
-Known gaps for a public launch: no IP-level edge rate limiting, no refresh-token rotation, no bot protection on auth, no CSRF concern (Bearer tokens in `localStorage`, not cookies), Ask has no per-user rate limit yet.
+Known gaps for a public launch: no CDN/edge-level rate limiting, no refresh-token rotation or server-side JWT revocation (`localStorage` tokens), no CAPTCHA/bot protection on auth.
 
 ---
 

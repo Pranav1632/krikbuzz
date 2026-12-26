@@ -28,14 +28,15 @@ The frontend was **redesigned from a dark glassmorphism theme to a light, editor
 
 | Area | State | Notes |
 |---|---|---|
-| Core contract (M1-M7, G1, G2) | **Built + verified** | 157 unit/integration tests, 44/44 black-box contract checks, 50-client WS load test. See [`docs/TEST_RESULTS.md`](./docs/TEST_RESULTS.md). |
-| Real live scores (Cricbuzz) | **Built + verified locally** | Poller, stale-while-revalidate cache, circuit breaker, Postgres snapshot, `/api/live/matches*`, real match pages. Live upstream returned ~34 matches (2 live, 1 break, 27 upcoming, 4 completed). |
-| Real cricket news desk | **Built + verified locally** | Cricbuzz news pages + ESPNcricinfo RSS -> Postgres -> AI/fallback summary + category + tags -> `/api/news*`. |
+| Core contract (M1-M7, G1, G2) | **Built + verified** | 167 unit/integration tests (9 files), 44/44 black-box contract checks at `SIM_TARGET_MS=2000`, 50-client WS load test (0 dupes/gaps, p95 33 ms). See [`docs/TEST_RESULTS.md`](./docs/TEST_RESULTS.md). |
+| Real live scores (Cricbuzz) | **Built + verified locally** | Worker-0 poller, SWR cache + Redis L2, circuit breaker, diffed Postgres snapshots, `/api/live/matches*`, **`/api/live/stream` (SSE)** with polling fallback, real match pages. |
+| Real cricket news desk | **Built + verified locally** | Cricbuzz news pages + ESPNcricinfo RSS -> cross-source title dedupe -> `FOR UPDATE SKIP LOCKED` AI/fallback processing -> `/api/news*`. |
 | Light white frontend redesign | **Built + browser-QA'd** | Portal home, demo Match Centre, real match detail; desktop + mobile screenshots, zero horizontal overflow, zero console errors. |
-| Bonus: PWA, push, voice | **Built + browser-QA'd** | Installable PWA, service worker network-first shell + offline snapshot restore, VAPID web push (server + client), Web Speech voice Ask + read-aloud. |
-| AI provider (Plan2API) | **Built, currently paused** | `LLM_MODE=mock` right now (AI calls paused by the operator). The Plan2API path (`gemini/gemini-4-hydrogen-xhigh`, `reasoning_effort=low`, concurrency 3) was exercised live earlier on 26 Dec; every AI feature has a deterministic grounded fallback. |
-| Deployment | **Artifacts ready, link pending** | `Dockerfile`, `deploy/docker-compose.prod.yml`, `deploy/Caddyfile`, `deploy/oracle-setup.md`, `deploy/env.production.example`, GitHub Actions CI. Needs the user's Oracle/Supabase/domain accounts. |
-| Demo pace | **45 s / ball (default)** | `SIM_TARGET_MS=45000` = calm 4.5-minute over. Set `SIM_TARGET_MS=2000` to restore the strict "a ball every <= 3 s" contract pace. One env knob. |
+| Bonus: PWA, push, voice | **Built + browser-QA'd** | Installable PWA, service worker network-first shell + offline snapshot restore, VAPID web push (deep-links `/match/<id>`, host-allowlisted SSRF protection), Web Speech voice Ask + read-aloud. |
+| AI provider (Plan2API) | **Built, currently paused** | `LLM_MODE=mock` right now (AI calls paused by the operator). Live smoke test on 26 Dec verified auth/grounding (2/6 passed within strict 7-10 s timeouts; 4/6 timed out on gateway latency -> clean fallback). Every AI feature has a deterministic grounded fallback. |
+| Hardening & security | **Built + tested** | Sliding-window rate limits on `/ask`, `/login`, `/signup` (`429` + `Retry-After`), WS origin check + per-IP cap + 30 s `matchExists` cache, strict DB TLS verification by default, Unicode/obfuscation moderation hardening, global retention pruning. |
+| Deployment | **Docker verified, link pending** | `Dockerfile` (`--chown=nextjs:nodejs`, built & smoke-tested locally), `deploy/docker-compose.prod.yml`, `deploy/Caddyfile` (SSE `flush_interval -1`), `deploy/oracle-setup.md`, `deploy/env.production.example` (`SIM_TARGET_MS=2000`), GitHub Actions CI. Needs operator cloud accounts. |
+| Demo pace | **`2000 ms` in prod example / `45000 ms` local** | `deploy/env.production.example` defaults to `SIM_TARGET_MS=2000` (strict `<= 3 s` Round 2 brief cadence); local `.env` uses `45000` for calmer manual demos. One env knob. |
 
 ---
 
@@ -189,17 +190,17 @@ All REST JSON responses send `Cache-Control: no-store` unless noted (live/news e
 | Method & path | Auth | Input | Success | Errors |
 |---|---|---|---|---|
 | `GET /api/health` | - | - | `200 {status:"ok", time, simTargetMs, live, news}` | - |
-| `POST /api/auth/signup` | - | `{email, password, name}` | `201 {token, user}` (role `fan`) | `400`, `409 EMAIL_EXISTS` |
-| `POST /api/auth/login` | - | `{email, password}` | `200 {token, user}` | `400`, `401 INVALID_CREDENTIALS` |
+| `POST /api/auth/signup` | - | `{email, password, name}` | `201 {token, user}` (role `fan`) | `400`, `409 EMAIL_EXISTS`, `429 RATE_LIMITED` |
+| `POST /api/auth/login` | - | `{email, password}` | `200 {token, user}` | `400`, `401 INVALID_CREDENTIALS`, `429 RATE_LIMITED` |
 | `GET /api/auth/me` | Bearer | - | `200 {user}` | `401` |
 | `GET /api/matches` | - | - | `200 {matches:[MatchSummary]}` | - |
 | `GET /api/matches/:id` | - | - | `200 {match}` (summary, `recentBalls`, `summaries`, prediction window) | `404 MATCH_NOT_FOUND` |
 | `GET /api/matches/:id/balls` | - | `?since=<seq>&limit=<1..1000>` | `200 {balls:[WireBall]}` strictly `seq > since`, ascending | `400`, `404` |
-| `WS /ws` | - | `?matchId=<id>&since=<seq>` | see protocol | close `4400` / `4404` / `1013` |
+| `WS /ws` | - | `?matchId=<id>&since=<seq>` | see protocol | close `4400` / `4404` / `1013`, HTTP `403` bad prod Origin |
 | `POST /api/matches/:id/predictions` | Bearer | `{innings, over, bucket}` (`bucket` in `"0-5" \| "6-10" \| "11+"`, 0-based over) | `201 {prediction}` | `400`, `401`, `404`, `409 PREDICTION_LOCKED`, `409 ALREADY_PREDICTED` |
 | `GET /api/matches/:id/leaderboard` | optional | - | `200 {leaderboard, me?}` | `404` |
 | `POST /api/matches/:id/chat` | Bearer | `{text}` 1-300 chars | `201 {message}` | `400`, `401`, `404`, `422 MESSAGE_BLOCKED`, `429 RATE_LIMITED` + `Retry-After` |
-| `POST /api/matches/:id/ask` | - | `{question}` | `200 {answer}` | `400`, `404` |
+| `POST /api/matches/:id/ask` | - | `{question}` | `200 {answer}` | `400`, `404`, `429 RATE_LIMITED` + `Retry-After` |
 | `POST /api/matches/:id/simulate` | **Admin** | `{count?: 1..20}` | `200 {ball}` / `{ball, balls}` | `400`, `401`, `403 FORBIDDEN`, `404` |
 | `GET /api/matches/:id/summaries` | - | - | `200 {summaries:[{cycle, innings, summary, highlights[3], source}]}` | `404` |
 
@@ -208,10 +209,11 @@ All REST JSON responses send `Cache-Control: no-store` unless noted (live/news e
 | Method & path | Query | Success payload (types in `lib/portal-types.ts`) | Cache headers |
 |---|---|---|---|
 | `GET /api/live/matches` | - | `{matches: LiveMatch[], meta: {cache: 'fresh'\|'stale'\|'snapshot'\|'miss', stale, fetchedAt, stats: {hits, misses, coalesced, staleServed, errors, upstreamCalls, upstreamErrors, totalUpstreamMs}, byGroup}}` | `public, max-age=1, stale-while-revalidate=5` + `X-Krikbuzz-Cache` + `Server-Timing` |
+| `GET /api/live/stream` | - | Server-Sent Events (`event: live`) pushing normalised list updates immediately with 15 s keepalives; clients fall back to 8 s polling | `no-cache, no-transform` + `X-Accel-Buffering: no` |
 | `GET /api/live/matches/:id` | id = `cb-<cricbuzzId>` or bare numeric id | `{match: LiveMatchDetail, meta}` - header (series, match desc, status, venue, toss, teams), `scores[]`, `miniscore` (striker/non-striker/bowler, target, runsNeeded, ballsRemaining, CRR/RRR, partnership, lastWicket, recentOvsStats), `scorecard[]`, `commentary[]` | `public, max-age=1, stale-while-revalidate=5` + `X-Krikbuzz-Cache` + `Server-Timing` |
 | `GET /api/news` | `category` (one of the 7 fixed names), `limit` (positive int, capped), `source` | `{articles: NewsArticle[], total, category, meta: {aiCount, fallbackCount, pending, lastIngestAt, ...}}` | `public, max-age=15, stale-while-revalidate=60` + `X-Krikbuzz-News-Filter` |
 | `GET /api/news/categories` | - | `{categories: [{name, count}], total, meta}` | `public, max-age=15, stale-while-revalidate=60` |
-| `GET /api/metrics` | - | `{status, time, pid, uptimeSec, memoryMb, live: {...}, news: {...}}` (cache counters, breaker states, poll timestamps, AI counts) | no-store |
+| `GET /api/metrics` | - | `{status, time, pid, uptimeSec, memoryMb, db: {totalCount, idleCount, waitingCount}, redis: {enabled, status}, ws: {connections, rooms}, live: {...}, news: {...}}` | no-store |
 | `GET /api/push/public-key` | - | `{enabled, publicKey}` | - |
 | `POST /api/push/subscribe` | Bearer + `{subscription}` | `201 {subscription}` | - |
 | `POST /api/push/unsubscribe` | Bearer + `{endpoint}` | `200 {ok:true}` | - |
@@ -292,19 +294,19 @@ Signup always creates a `fan` account (`role` is never read from request bodies)
 | `npm run db:migrate` / `db:seed` | Manual schema / seed (also run at boot) |
 | `npx tsx scripts/probe-feeds.ts` | Prints parsed Cricbuzz live/detail/news payloads straight from upstream (useful when refreshing parser fixtures) |
 
-### Latest local results (26 Dec 2026, production build, `LLM_MODE=mock`, `SIM_TARGET_MS=45000`)
+### Latest local results (26 Dec 2026, latest hardened build, `LLM_MODE=mock`)
 
 | Check | Result |
 |---|---|
-| `npm run typecheck` | clean |
-| `npm run build` | Next.js + server bundle OK |
-| `npm test` | **157 / 157 passed** in 8 files (~50 s): api 19, cricbuzz 19, domain 24, live-cache 9, llm 61, news-desk 9, push 7, ws 9 |
-| `npm run verify:live` | **44 / 44 passed** (slow cadence: admin-pumped realtime checks) |
-| `npm run loadtest` | 50 / 50 clients, 300 ball deliveries (6 pumped balls x 50), 0 duplicates, 0 gaps, latency avg 2.2 ms / p50 2 ms / p95 8 ms / max 9 ms |
-| Live endpoints probe | `/api/health` -> `simTargetMs: 45000, live: true, news: true`; `/api/live/matches` -> 34 matches (2 live, 1 break, 27 upcoming, 4 completed); detail -> scorecard + commentary + miniscore; `/api/news` -> articles with per-category counts; `/api/metrics` -> healthy |
-| Redesign browser QA (headless Chrome, desktop 1440x900 + mobile 390x844) | `/`, `/match/demo`, `/match/cb-167520`, news tabs, commentary tab: zero console errors, zero horizontal overflow, white background |
-| Bonus QA (on `/match/demo`) | Service worker ready + controlling, manifest + icons 200, localStorage snapshot mirrored, grounded Ask answer, read-aloud toggle, mic denied -> friendly error, push bell -> auth modal -> sign-in -> graceful push error in headless, offline reload restores last saved scorecard read-only, back online -> WS live again |
-| Earlier live AI check (before pause) | Plan2API live calls succeeded: ball commentary `source: ai` 2/2, innings summaries `source: ai`, grounded Ask answers, news analysis validated; evidence retained locally |
+| `npm run typecheck` | clean (exit 0) |
+| `npm run build` | Next.js 16.5.3 (incl. `ƒ /api/live/stream`) + `dist-server/server.mjs` (`140.9 kb`) |
+| `npm test` | **167 / 167 passed** in 9 files (~62 s): api 20, cricbuzz 19, domain 24, hardening 9, live-cache 9, llm 61, news-desk 9, push 7, ws 9 |
+| `npm run verify:live` (`SIM_TARGET_MS=2000`, isolated `:3097`) | **44 / 44 passed**, 0 failed (natural 2 s cadence, no admin pumping needed) |
+| `npm run loadtest` (`SIM_TARGET_MS=2000`, isolated `:3097`) | **50 / 50 clients**, **350 ball deliveries** (7 natural balls x 50), 0 duplicates, 0 gaps, latency avg 9.9 ms / p50 6 ms / p95 33 ms / max 44 ms |
+| `docker build -t krikbuzz-live:test .` | exit 0 (0 vulnerabilities in `npm ci` & `npm prune --omit=dev`, `--chown=nextjs:nodejs` layers) |
+| Docker smoke container (`USER nextjs`, `:3099`) | `/api/health` 200 (`simTargetMs: 2000`), `/api/metrics` 200 (`db`, `redis: ready`, `ws`), `/api/live/stream` 200 (`text/event-stream`, immediate `event: live` snapshot) |
+| Live AI smoke test (`LLM_MODE=plan2api npm run smoke:llm`) | Auth & grounding OK: **2 / 6** passed inside strict 7-10 s deadlines (summary 6.0 s `grounded: true`, Ask out-of-scope 5.7 s `unsupported`); 4 / 6 aborted at gateway timeout -> clean fallback. `.env` kept paused on `mock`. |
+| Earlier browser QA (desktop 1440x900 + mobile 390x844) | `/`, `/match/demo`, `/match/cb-167520`: zero console errors, zero horizontal overflow; SW/offline/voice/push-bell all pass |
 
 Details, per-check logs and reproduction steps: [`docs/TEST_RESULTS.md`](./docs/TEST_RESULTS.md).
 

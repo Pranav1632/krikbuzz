@@ -13,14 +13,16 @@ All runs below were executed locally on **26 Dec 2026** against the working tree
 | Check | Command | Result |
 |---|---|---|
 | Typecheck | `npx tsc --noEmit` | exit 0, no errors |
-| Production build | `npm run build` | Next.js 16.5.3 compiled + TypeScript OK + `dist-server/server.mjs` 127.4 kb |
-| Unit + integration tests | `npm test` | **157 / 157 passed**, 8 files, ~50 s (JSON reporter run: 157 passed, 0 failed) |
-| Black-box contract | `npm run verify:live` | **44 / 44 passed**, 0 failed (slow cadence: admin-pumped realtime checks) |
-| WebSocket load test | `npm run loadtest` | 50 / 50 clients, 300 ball deliveries, 0 duplicates, 0 gaps, latency avg 2.2 ms / p95 8 ms |
+| Production build | `npm run build` | Next.js 16.5.3 compiled (incl. `ƒ /api/live/stream`) + `dist-server/server.mjs` 140.9 kb |
+| Unit + integration tests | `npm test` | **167 / 167 passed**, 9 files, ~62 s |
+| Black-box contract (`SIM_TARGET_MS=2000`) | `npm run verify:live` | **44 / 44 passed**, 0 failed (isolated `:3097`, natural 2 s cadence, no admin pumping) |
+| WebSocket load test (`SIM_TARGET_MS=2000`) | `npm run loadtest` | **50 / 50 clients**, **350 deliveries**, 0 dupes, 0 gaps, avg 9.9 ms / p50 6 ms / p95 33 ms / max 44 ms |
+| Docker image build | `docker build -t krikbuzz-live:test .` | exit 0, 0 vulnerabilities (`npm ci` & `npm prune --omit=dev`), `--chown=nextjs:nodejs` |
+| Docker smoke container (`:3099`) | `docker run ... krikbuzz-live:test` | `/api/health` 200, `/api/metrics` 200 (`db`, `redis: ready`, `ws`), `/api/live/stream` 200 (`text/event-stream`) |
 | Live/news API probe | `node probe-portal.mjs` | all endpoints 200 with real Cricbuzz data; all pages 200 |
 | Redesign browser QA | `node qa-redesign.mjs` | 8 screenshots, 0 console errors, 0 failed requests, 0 horizontal overflow |
 | Bonus browser QA | `node qa-bonus-run.mjs` | PWA/SW, offline snapshot restore, voice Ask, push bell, reconnect all pass |
-| Earlier live AI verification (before pause) | `npm run smoke:llm`, `live-ai-check.mjs`, `real-push.mjs` | Plan2API live calls succeeded; AI commentary 2/2; AI summaries; news analysis validated; push subscribe 201 |
+| Live AI smoke test (26 Dec evening) | `$env:LLM_MODE='plan2api'; npm run smoke:llm` | Key & grounding verified (2/6 passed in 5.7-6.0 s; 4/6 aborted at 7-10 s timeout -> clean fallback). `.env` kept on `mock`. |
 
 ---
 
@@ -225,14 +227,23 @@ Script: `qa-bonus-run.mjs` importing `qa-bonus.mjs` (temp folder). Result JSON e
 
 ---
 
-## 8. Earlier live AI verification (26 Dec, before AI was paused)
+## 8. Live AI verification & latest Docker / 2 s cadence runs (26 Dec evening)
 
-These runs happened while `.env` had `LLM_MODE=plan2api` with the operator's key. AI is now paused (`LLM_MODE=mock`) at the operator's request, so re-running them requires re-enabling first.
-
-- **`npm run smoke:llm`** (direct provider smoke test): all feature calls returned valid, grounded JSON; output ended with `live calls succeeded: YES`. Sample latencies: Ask in-scope ~2.2 s, Ask unsupported (classified `unsupported`) ~2.6 s; moderation blocked/benign cases as expected.
-- **Live gameplay check (`live-ai-check.mjs`):** during real simulator play with Plan2API enabled, 2 new balls both received `source: "ai"` commentary (e.g. "Nikhil Raj tucks Suresh Iyer away and scampers back for a sharp couple to move the score to 126/2."), and the latest cycle's innings summaries were stored with `source: "ai"` (e.g. "Mumbai Mavericks posted 200 for 5 in 20.0 overs at a run rate of 10 against Chennai Chargers. Rohan Verma remained not out on 108 off 58 bal...").
-- **News analysis validation** is covered by unit tests (`llm.test.ts`, `news-desk.test.ts`); with AI paused the news desk stores `fallback` summaries/categories until re-enabled.
-- **Push:** earlier browser run confirmed `POST /api/push/subscribe` returned `201` after sign-in with a real VAPID key pair; headless incognito cannot receive a push event end-to-end (Chrome Push API restriction). True end-to-end delivery (HTTPS, normal browser, push service) must be verified on the deployment URL.
+- **Hardened unit/integration suite (`npm test`):** 9 files, **167 / 167 passed** (added `tests/hardening.test.ts` covering `isFeedPollerWorker`, `isWsOriginAllowed`, moderation NFKC/zero-width/spaced obfuscation, cross-source title dedupe, `requeueFallbackNews`, `markStaleServed`, `checkRateLimit`, `runGlobalRetention`; updated `tests/push.test.ts` for allowlisted push hosts + SSRF rejection + `/match/demo` deep link; added explicit `429` + `Retry-After` tests in `tests/api.test.ts` for `/ask` and `/signup`).
+- **Strict 2 s cadence verification (`dist-server/server.mjs` on isolated `:3097`, `BUS_MODE=local`, `SIM_TARGET_MS=2000`):**
+  - `verify:live`: **44 passed, 0 failed** (no admin pumping needed; natural ball delivery, reconnect replay, predictions, chat, moderation, Ask, admin simulate all pass).
+  - `loadtest`: **50 / 50 clients**, **350 ball deliveries** (7 natural balls x 50), 0 duplicates, 0 gaps, latency **avg 9.9 ms · p50 6 ms · p95 33 ms · max 44 ms**.
+- **Production Docker build + smoke test (`krikbuzz-live:test`, non-root `USER nextjs`):**
+  - `docker build -t krikbuzz-live:test .` exited `0` (0 vulnerabilities in `npm ci` and `npm prune --omit=dev`).
+  - Booted against host Postgres `:5433` and Redis `:6379` on `:3099`:
+    - `GET /api/health` -> `200 {"status":"ok","simTargetMs":2000,"live":false,"news":false}`
+    - `GET /api/metrics` -> `200` with `db: {initialized:true, totalCount:1, idleCount:1, waitingCount:0}`, `redis: {enabled:true, status:"ready"}`, `ws: {connections:0, rooms:[]}`
+    - `GET /api/live/stream` -> `200 text/event-stream; charset=utf-8` / `no-cache, no-transform`, immediately streamed `event: live` snapshot.
+- **One-shot live AI check (`$env:LLM_MODE='plan2api'; npm run smoke:llm`, `.env` left paused on `mock`):**
+  - Auth & grounding validation work: **summary** passed in `6,032 ms` (`grounded: true`, 3 exact highlights); **Ask out-of-scope** passed in `5,721 ms` (`unsupported`).
+  - **4 / 6 calls aborted** at strict per-feature timeouts due to gateway latency (`commentary` 10 s, `moderation` 7 s x2, `ask.inScope` 8 s) — callers safely fall back to grounded templates without blocking the live feed.
+  - Earlier in the day (before pause), Plan2API completed all smoke calls (`live calls succeeded: YES`), produced `source: "ai"` commentary (2/2) and innings summaries.
+- **Push:** server logic + SSRF host allowlist are unit-tested (`tests/push.test.ts`), deep-links to `/match/demo`, and `POST /api/push/subscribe` returns `201` with VAPID keys. True end-to-end delivery over HTTPS in a non-incognito browser must be verified on the deployment URL.
 
 ---
 
