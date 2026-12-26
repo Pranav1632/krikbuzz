@@ -1,5 +1,6 @@
 import { createUser, signToken, toPublicUser } from '@/server/auth';
-import { handle, json, readJsonBody } from '@/server/http';
+import { getClientIp, handle, json, readJsonBody } from '@/server/http';
+import { checkSignupRateLimit, rateLimitError } from '@/server/services/rateLimit';
 import { signupSchema } from '@/server/validation';
 
 export const dynamic = 'force-dynamic';
@@ -9,6 +10,13 @@ export const runtime = 'nodejs';
 export async function POST(req: Request): Promise<Response> {
   return handle(async () => {
     const input = signupSchema.parse(await readJsonBody(req));
+    const limit = await checkSignupRateLimit(getClientIp(req));
+    if (!limit.allowed) {
+      throw rateLimitError(
+        limit.retryAfterSeconds,
+        `Too many signup attempts from this address. Try again in ${limit.retryAfterSeconds}s.`,
+      );
+    }
     const created = await createUser({
       email: input.email,
       password: input.password,

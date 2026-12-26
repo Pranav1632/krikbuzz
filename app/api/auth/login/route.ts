@@ -1,5 +1,6 @@
 import { findUserByEmail, hashPassword, signToken, toPublicUser, verifyPassword } from '@/server/auth';
-import { ApiError, handle, json, readJsonBody } from '@/server/http';
+import { ApiError, getClientIp, handle, json, readJsonBody } from '@/server/http';
+import { checkLoginRateLimit, rateLimitError } from '@/server/services/rateLimit';
 import { loginSchema } from '@/server/validation';
 
 export const dynamic = 'force-dynamic';
@@ -16,6 +17,13 @@ function getDummyHash(): Promise<string> {
 export async function POST(req: Request): Promise<Response> {
   return handle(async () => {
     const input = loginSchema.parse(await readJsonBody(req));
+    const limit = await checkLoginRateLimit(getClientIp(req), input.email);
+    if (!limit.allowed) {
+      throw rateLimitError(
+        limit.retryAfterSeconds,
+        `Too many login attempts. Try again in ${limit.retryAfterSeconds}s.`,
+      );
+    }
     const row = await findUserByEmail(input.email);
     if (!row) {
       await verifyPassword(input.password, await getDummyHash()).catch(() => false);

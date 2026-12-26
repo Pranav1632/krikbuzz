@@ -1,5 +1,6 @@
-import { handle, json, readJsonBody } from '@/server/http';
+import { getClientIp, handle, json, readJsonBody } from '@/server/http';
 import { askMatch } from '@/server/services/askService';
+import { checkAskRateLimit, rateLimitError } from '@/server/services/rateLimit';
 import { askSchema } from '@/server/validation';
 
 export const dynamic = 'force-dynamic';
@@ -18,6 +19,13 @@ export async function POST(req: Request, ctx: Ctx): Promise<Response> {
     const { id } = await ctx.params;
     const matchId = decodeURIComponent(id);
     const input = askSchema.parse(await readJsonBody(req));
+    const limit = await checkAskRateLimit(getClientIp(req));
+    if (!limit.allowed) {
+      throw rateLimitError(
+        limit.retryAfterSeconds,
+        `Too many questions right now. Try again in ${limit.retryAfterSeconds}s.`,
+      );
+    }
     const answer = await askMatch(matchId, input.question);
     return json({ answer });
   });

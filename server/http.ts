@@ -73,6 +73,30 @@ export async function handle(fn: () => Promise<Response> | Response): Promise<Re
   }
 }
 
+/**
+ * Best-effort client IP for rate limiting. Behind Caddy/any reverse proxy the first
+ * X-Forwarded-For hop is the client; X-Real-IP is the fallback. Values are normalised to a
+ * compact key-safe token so IPv6 colons cannot collide with key separators.
+ */
+export function getClientIp(req: Request): string {
+  const forwarded = req.headers.get('x-forwarded-for');
+  if (forwarded) {
+    const first = forwarded.split(',')[0]?.trim();
+    if (first) return normalizeClientIp(first);
+  }
+  const real = req.headers.get('x-real-ip')?.trim();
+  if (real) return normalizeClientIp(real);
+  return 'unknown';
+}
+
+function normalizeClientIp(raw: string): string {
+  let value = raw.trim().toLowerCase();
+  if (value.startsWith('::ffff:')) value = value.slice(7);
+  value = value.replace(/^\[|\]$/g, '').slice(0, 64);
+  const cleaned = value.replace(/[^a-z0-9._-]/g, '_');
+  return cleaned || 'unknown';
+}
+
 export async function readJsonBody(req: Request): Promise<unknown> {
   const raw = await req.text();
   if (!raw.trim()) {
