@@ -23,9 +23,20 @@ export const DEFAULT_SIM_TARGET_MS = 45_000;
 export function getSimTargetMs(): number {
   const raw = Number(process.env.SIM_TARGET_MS ?? DEFAULT_SIM_TARGET_MS);
   if (!Number.isFinite(raw)) return DEFAULT_SIM_TARGET_MS;
-  // 45 s per ball => a 6-ball over takes ~4.5 minutes (the product pace).
-  // Set SIM_TARGET_MS=2000 to restore the fast demo cadence (one ball every ~2 s).
+  // Local/demo default: 45 s per ball => a 6-ball over takes ~4.5 minutes (calm product pace).
+  // Round 2 brief expects at least one ball every <= 3 s: set SIM_TARGET_MS=2000
+  // (deploy/env.production.example ships 2000). Clamped to [500, 60000] ms.
   return Math.min(60_000, Math.max(500, Math.round(raw)));
+}
+
+/**
+ * Background upstream feed pollers (Cricbuzz live list + news desk) run once per deployment:
+ * in a single process, or only on cluster worker #0. Route handlers on other workers still
+ * serve/refresh their own read-through caches on demand.
+ */
+export function isFeedPollerWorker(): boolean {
+  if (process.env.KB_CLUSTER_WORKERS !== '1') return true;
+  return (process.env.KB_WORKER_INDEX ?? '0') === '0';
 }
 
 export function isProduction(): boolean {

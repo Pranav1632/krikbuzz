@@ -11,7 +11,7 @@ import cluster, { type Worker } from 'node:cluster';
 import http from 'node:http';
 import { parse } from 'node:url';
 import next from 'next';
-import { getPort, getWebConcurrency, isProduction } from './config';
+import { getPort, getWebConcurrency, isFeedPollerWorker, isProduction } from './config';
 import { applySchema, closeDb } from './db';
 import { getBus } from './bus';
 import { closeRedis } from './redis';
@@ -61,9 +61,15 @@ async function main(): Promise<void> {
   hub.start();
   const simulator: SimulatorLoopHandle = startSimulatorLoop();
   // Real upstream feeds: Cricbuzz live-score poller + news desk (scrape -> AI -> DB).
-  // Both are no-ops when LIVE_DISABLED / NEWS_DISABLED are set and never throw at startup.
-  const livePoller: LiveRuntimeHandle | null = startLivePoller();
-  const newsPoller: NewsPollerHandle | null = startNewsPoller();
+  // Cluster-safe: only worker #0 (or the single process) runs the pollers, so N workers do
+  // not multiply upstream scrapes, LLM calls and Postgres writes. Both are no-ops when
+  // LIVE_DISABLED / NEWS_DISABLED are set and never throw at startup.
+  const feedPollerWorker = isFeedPollerWorker();
+  const livePoller: LiveRuntimeHandle | null = feedPollerWorker ? startLivePoller() : null;
+  const newsPoller: NewsPollerHandle | null = feedPollerWorker ? startNewsPoller() : null;
+  if (!feedPollerWorker) {
+    console.log(`[server] upstream feed pollers owned by worker#0 (${instanceRole} serves HTTP/WS only)`);
+  }
 
   // 4. HTTP server: /ws upgrades go to the hub, everything else to Next.
   const server = http.createServer((req, res) => {

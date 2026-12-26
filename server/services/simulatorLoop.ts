@@ -11,6 +11,7 @@
 // - On boot (or after a stall) the first ball is bowled immediately when the last ball
 //   is older than one cadence.
 import { randomUUID } from 'node:crypto';
+import { getSimTargetMs } from '../config';
 import { getRedis, waitForRedisReady } from '../redis';
 import { simulateNextBall } from './ballService';
 import { getLastBallCreatedAt } from './matchService';
@@ -68,7 +69,7 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 export function startSimulatorLoop(options: SimulatorLoopOptions = {}): SimulatorLoopHandle {
   const matchId = options.matchId ?? DEMO_MATCH_ID;
-  const rawTarget = options.targetMs ?? Number(process.env.SIM_TARGET_MS ?? DEFAULT_SIM_TARGET_MS);
+  const rawTarget = options.targetMs ?? getSimTargetMs();
   const targetMs = Math.min(
     MAX_SIM_TARGET_MS,
     Math.max(500, Number.isFinite(rawTarget) ? Math.round(rawTarget) : DEFAULT_SIM_TARGET_MS),
