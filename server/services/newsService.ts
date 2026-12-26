@@ -8,7 +8,8 @@
 //   * AI analysis — up to NEWS_AI_PER_CYCLE pending stories per pass (default 6), sharing the
 //     provider's concurrency limiter; when a backlog remains, a short follow-up pass picks it up.
 
-import { query } from '../db';
+import type { PoolClient } from 'pg';
+import { query, withTransaction } from '../db';
 import { ApiError } from '../http';
 import { getLlmProvider } from '../llm/provider';
 import {
@@ -82,10 +83,12 @@ export interface NewsCategoriesPayload {
   meta: NewsMeta;
 }
 
+type RefreshResult = { inserted: number; seen: number };
+
 interface NewsRuntime {
   timer: NodeJS.Timeout | null;
   followUp: NodeJS.Timeout | null;
-  inflightRefresh: Promise<void> | null;
+  inflightRefresh: Promise<RefreshResult | null> | null;
   inflightAnalyze: Promise<number> | null;
   lastIngestAt: number | null;
   lastAttemptAt: number | null;
@@ -94,6 +97,8 @@ interface NewsRuntime {
   lastError: string | null;
   lastSourceCounts: { cricbuzz: number; espncricinfo: number };
   lastLogAt: number;
+  /** One-shot re-queue of deterministic-fallback rows once a live AI provider is active. */
+  fallbackRequeued: boolean;
 }
 
 const globalForNews = globalThis as unknown as { __kbNewsRuntime?: NewsRuntime };
@@ -130,6 +135,7 @@ function getRuntime(): NewsRuntime {
     lastError: null,
     lastSourceCounts: { cricbuzz: 0, espncricinfo: 0 },
     lastLogAt: 0,
+    fallbackRequeued: false,
   };
   globalForNews.__kbNewsRuntime = runtime;
   return runtime;
@@ -155,6 +161,7 @@ export function resetNewsRuntime(): void {
   runtime.lastAiAt = null;
   runtime.lastError = null;
   runtime.lastSourceCounts = { cricbuzz: 0, espncricinfo: 0 };
+  runtime.fallbackRequeued = false;
 }
 
 // ── Row helpers ───────────────────────────────────────────────────────────────────────────
@@ -281,15 +288,55 @@ async function upsertItem(item: ScrapedNewsItem): Promise<boolean> {
   return Boolean(res.rows[0]?.inserted);
 }
 
-async function ingestNews(runtime: NewsRuntime): Promise<{ inserted: number; seen: number }> {
+// Common words ignored when comparing headlines across sources.
+const TITLE_STOP_WORDS = new Set([
+  'a', 'an', 'the', 'and', 'or', 'of', 'in', 'on', 'at', 'to', 'for', 'from', 'by', 'with',
+  'as', 'is', 'are', 'was', 'were', 'be', 'been', 'being', 'after', 'before', 'over', 'under',
+  'into', 'out', 'up', 'down', 'off', 'vs', 'v', 'its', 'it', 'this', 'that', 'their', 'his',
+  'her', 'he', 'she', 'they', 'we', 'you', 'i', 'has', 'have', 'had', 'will', 'would', 'can',
+  'could', 'may', 'might', 'not', 'but', 'than', 'then', 'when', 'while', 'about', 'amid',
+]);
+
+/** Normalised, stop-word-free title tokens used for cross-source story dedupe. */
+export function titleTokens(title: string): string[] {
+  const normalized = title
+    .normalize('NFKC')
+    .toLowerCase()
+    .replace(/['’]/g, '')
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+  if (!normalized) return [];
+  return normalized.split(/\s+/).filter((token) => token.length > 0 && !TITLE_STOP_WORDS.has(token));
+}
+
+/**
+ * True when two headlines describe the same story: identical normalised token sets, or a
+ * near-identical Jaccard overlap (>= 0.75 with at least 4 shared tokens, e.g. the same wire
+ * story with a slightly different tail). Deliberately conservative to avoid merging distinct
+ * matches/topics.
+ */
+export function isDuplicateTitle(a: string, b: string): boolean {
+  const aTokens = new Set(titleTokens(a));
+  const bTokens = new Set(titleTokens(b));
+  if (aTokens.size === 0 || bTokens.size === 0) return false;
+  const aKey = [...aTokens].sort().join(' ');
+  const bKey = [...bTokens].sort().join(' ');
+  if (aKey === bKey) return true;
+  let shared = 0;
+  for (const token of aTokens) if (bTokens.has(token)) shared += 1;
+  const union = aTokens.size + bTokens.size - shared;
+  return shared >= 4 && union > 0 && shared / union >= 0.75;
+}
+
+async function ingestNews(runtime: NewsRuntime): Promise<RefreshResult> {
   const [cbResult, espnResult] = await Promise.allSettled([fetchCricbuzzNews(), fetchEspnNews()]);
-  const items: ScrapedNewsItem[] = [];
+  const rawItems: ScrapedNewsItem[] = [];
   const seenIds = new Set<string>();
   const pushAll = (list: ScrapedNewsItem[]): void => {
     for (const item of list) {
       if (seenIds.has(item.url)) continue;
       seenIds.add(item.url);
-      items.push(item);
+      rawItems.push(item);
     }
   };
   const failures: string[] = [];
@@ -317,8 +364,42 @@ async function ingestNews(runtime: NewsRuntime): Promise<{ inserted: number; see
     runtime.lastError = failures.join('; ');
   }
 
+  if (rawItems.length === 0) {
+    const message = failures.join('; ') || 'No news items returned by upstream sources';
+    throw new Error(message);
+  }
+
+  // Cross-source dedupe: Cricbuzz and ESPNcricinfo often cover the same story with a
+  // different URL and near-identical headline. Keep the first source's item (Cricbuzz is
+  // pushed first) and also skip items duplicating a recent story from the other source.
+  let existing: Array<{ source: string; title: string }> = [];
+  try {
+    const res = await query<{ source: string; title: string }>(
+      `SELECT source, title FROM news_articles ORDER BY fetched_at DESC LIMIT 400`,
+    );
+    existing = res.rows;
+  } catch (err) {
+    console.error('[news] could not load existing titles for dedupe:', err instanceof Error ? err.message : String(err));
+  }
+  const uniqueItems: ScrapedNewsItem[] = [];
+  const accepted: Array<{ source: string; title: string }> = [];
+  let duplicateCount = 0;
+  for (const item of rawItems) {
+    const duplicate = accepted.some(
+      (other) => other.source !== item.source && isDuplicateTitle(item.title, other.title),
+    ) || existing.some(
+      (other) => other.source !== item.source && isDuplicateTitle(item.title, other.title),
+    );
+    if (duplicate) {
+      duplicateCount += 1;
+      continue;
+    }
+    accepted.push({ source: item.source, title: item.title });
+    uniqueItems.push(item);
+  }
+
   let inserted = 0;
-  for (const item of items) {
+  for (const item of uniqueItems) {
     try {
       if (await upsertItem(item)) inserted += 1;
     } catch (err) {
@@ -326,16 +407,12 @@ async function ingestNews(runtime: NewsRuntime): Promise<{ inserted: number; see
       console.error('[news] upsert failed:', err instanceof Error ? err.message : String(err));
     }
   }
-  if (items.length === 0) {
-    const message = failures.join('; ') || 'No news items returned by upstream sources';
-    throw new Error(message);
-  }
-  if (inserted > 0 || cbCount + espnCount > 0) {
+  if (inserted > 0 || uniqueItems.length > 0) {
     console.log(
-      `[news] ingested ${inserted} new / ${items.length} seen (cricbuzz ${cbCount}, espncricinfo ${espnCount})`,
+      `[news] ingested ${inserted} new / ${uniqueItems.length} seen (cricbuzz ${cbCount}, espncricinfo ${espnCount}${duplicateCount > 0 ? `, ${duplicateCount} cross-source duplicate(s) skipped` : ''})`,
     );
   }
-  return { inserted, seen: items.length };
+  return { inserted, seen: uniqueItems.length };
 }
 
 // ── AI analysis ───────────────────────────────────────────────────────────────────────────
@@ -401,6 +478,46 @@ async function analyzeOne(row: NewsRow, model: string | null): Promise<NewsAiSta
 }
 
 /**
+ * Atomically claims up to `limit` pending articles (or stale `processing` rows older than
+ * 2 minutes after a crash) using `FOR UPDATE SKIP LOCKED`, so concurrent workers never send
+ * the same article to the LLM twice.
+ */
+async function claimPendingNewsTx(client: PoolClient, limit: number): Promise<NewsRow[]> {
+  const claimed = await client.query<NewsRow>(
+    `WITH picked AS (
+       SELECT id FROM news_articles
+       WHERE ai_status = 'pending'
+          OR (ai_status = 'processing' AND COALESCE(analyzed_at, fetched_at) < now() - interval '2 minutes')
+       ORDER BY published_at DESC NULLS LAST, fetched_at DESC
+       LIMIT $1
+       FOR UPDATE SKIP LOCKED
+     )
+     UPDATE news_articles AS n
+     SET ai_status = 'processing', analyzed_at = now()
+     FROM picked
+     WHERE n.id = picked.id
+     RETURNING n.*`,
+    [Math.min(limit, 20)],
+  );
+  return claimed.rows;
+}
+
+/**
+ * Re-queues deterministic-fallback articles once a live AI provider is enabled (opt-in via
+ * NEWS_RETRY_FALLBACK=true). Runs once per process boot.
+ */
+export async function requeueFallbackNews(): Promise<number> {
+  const provider = getLlmProvider();
+  if (provider.kind === 'mock') return 0;
+  const res = await query(
+    `UPDATE news_articles
+     SET ai_status = 'pending', analyzed_at = NULL
+     WHERE ai_status = 'fallback'`,
+  );
+  return res.rowCount ?? 0;
+}
+
+/**
  * Runs AI analysis for up to `limit` pending articles. Never throws. Returns how many articles
  * were processed. Exported for tests and for the poller's follow-up pass.
  */
@@ -412,14 +529,7 @@ export async function analyzePendingNews(limit: number): Promise<number> {
   const run = (async (): Promise<number> => {
     let rows: NewsRow[];
     try {
-      const res = await query<NewsRow>(
-        `SELECT * FROM news_articles
-         WHERE ai_status = 'pending'
-         ORDER BY published_at DESC NULLS LAST, fetched_at DESC
-         LIMIT $1`,
-        [Math.min(limit, 20)],
-      );
-      rows = res.rows;
+      rows = await withTransaction((client) => claimPendingNewsTx(client, limit));
     } catch (err) {
       logError(runtime, err);
       return 0;
@@ -446,6 +556,11 @@ export async function analyzePendingNews(limit: number): Promise<number> {
           if (status === 'ai') aiCount += 1;
         } catch (err) {
           logError(runtime, err);
+          // Release back to pending so a transient DB/runtime error does not strand the row.
+          await query(
+            `UPDATE news_articles SET ai_status = 'pending', analyzed_at = NULL WHERE id = $1 AND ai_status = 'processing'`,
+            [row.id],
+          ).catch(() => undefined);
         }
       }
     };
@@ -469,18 +584,31 @@ export async function analyzePendingNews(limit: number): Promise<number> {
  * One refresh pass: scrape fresh headlines and analyse up to `analyzeLimit` pending stories.
  * Concurrent callers share the in-flight pass. Never throws; returns ingest counts.
  */
-export async function refreshNews(options: { analyzeLimit?: number } = {}): Promise<{ inserted: number; seen: number } | null> {
+export async function refreshNews(options: { analyzeLimit?: number } = {}): Promise<RefreshResult | null> {
   const runtime = getRuntime();
   if (isNewsDisabled()) return null;
   if (runtime.inflightRefresh) {
-    await runtime.inflightRefresh.catch(() => undefined);
-    return null;
+    return await runtime.inflightRefresh.catch(() => null);
   }
   const limit = options.analyzeLimit ?? getAiPerCycle();
-  const pass = (async (): Promise<void> => {
+  const pass = (async (): Promise<RefreshResult | null> => {
     runtime.lastAttemptAt = Date.now();
+    let result: RefreshResult | null = null;
+    if (
+      !runtime.fallbackRequeued &&
+      (process.env.NEWS_RETRY_FALLBACK ?? '').trim().toLowerCase() === 'true' &&
+      getLlmProvider().kind !== 'mock'
+    ) {
+      runtime.fallbackRequeued = true;
+      try {
+        const count = await requeueFallbackNews();
+        if (count > 0) console.log(`[news] re-queued ${count} fallback article(s) for AI analysis`);
+      } catch (err) {
+        logError(runtime, err);
+      }
+    }
     try {
-      await ingestNews(runtime);
+      result = await ingestNews(runtime);
     } catch (err) {
       logError(runtime, err);
     }
@@ -489,14 +617,14 @@ export async function refreshNews(options: { analyzeLimit?: number } = {}): Prom
     } catch (err) {
       logError(runtime, err);
     }
+    return result;
   })();
   runtime.inflightRefresh = pass;
   try {
-    await pass;
+    return await pass;
   } finally {
     runtime.inflightRefresh = null;
   }
-  return null;
 }
 
 async function ensureNewsAttempted(): Promise<void> {
@@ -527,9 +655,9 @@ async function readCounts(): Promise<NewsCounts> {
   try {
     const res = await query<{ total: string; pending: string; ai: string; fallback: string }>(
       `SELECT count(*)::text AS total,
-              count(*) FILTER (WHERE ai_status = 'pending')::text AS pending,
+              count(*) FILTER (WHERE ai_status IN ('pending', 'processing'))::text AS pending,
               count(*) FILTER (WHERE ai_status = 'ai')::text AS ai,
-              count(*) FILTER (WHERE ai_status NOT IN ('pending', 'ai'))::text AS fallback
+              count(*) FILTER (WHERE ai_status NOT IN ('pending', 'processing', 'ai'))::text AS fallback
        FROM news_articles`,
     );
     const row = res.rows[0];
