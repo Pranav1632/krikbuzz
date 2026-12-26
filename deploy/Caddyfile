@@ -8,9 +8,19 @@
 {$DOMAIN} {
 	encode zstd gzip
 
-	# Everything (SSR UI, REST route handlers, /ws WebSocket) goes to the custom Node server.
+	# Server-Sent Events (/api/live/stream) must flush immediately with no buffering.
+	@sse path /api/live/stream
+	handle @sse {
+		reverse_proxy app:3000 {
+			flush_interval -1
+		}
+	}
+
+	# Everything else (SSR UI, REST route handlers, /ws WebSocket) goes to the custom Node server.
 	# Caddy's reverse_proxy forwards Upgrade headers automatically for WebSockets.
-	reverse_proxy app:3000
+	handle {
+		reverse_proxy app:3000
+	}
 
 	header {
 		-Server

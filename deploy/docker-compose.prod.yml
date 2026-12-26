@@ -1,5 +1,6 @@
 # Krikbuzz Live — production compose (Oracle Cloud Always Free ARM VM, Ubuntu 24.04).
 #
+# Run from inside deploy/ (or pass --env-file deploy/.env) so DOMAIN and ACME_EMAIL interpolate for Caddy:
 #   cd deploy && cp env.production.example .env && nano .env
 #   docker compose -f docker-compose.prod.yml up -d --build
 #
