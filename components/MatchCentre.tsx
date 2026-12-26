@@ -6,6 +6,8 @@ import { ApiClientError, getMe, getMyPredictions, simulateBall, type AuthRespons
 import type { AuthState, MyPrediction } from '@/lib/types';
 import { useMatchStream, type StreamInitial } from '@/hooks/useMatchStream';
 import { cn } from '@/lib/format';
+import { loadLastMatchSnapshot } from '@/lib/offline';
+import { OfflineBanner } from './OfflineBanner';
 import { Header } from './Header';
 import { Scoreboard } from './Scoreboard';
 import { PredictionPanel } from './PredictionPanel';
@@ -62,10 +64,12 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
     leaderboardVersion,
     predictionsVersion,
     summaryPing,
+    restoredFromSnapshot,
     pushLocalChat,
     dismissResult,
     refreshMatch,
   } = useMatchStream(initial, matchId);
+  const offline = status === 'offline';
 
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
@@ -206,13 +210,7 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
   }, [auth, matchId, simulating, showToast, signOut]);
 
   return (
-    <div className="relative min-h-dvh overflow-x-hidden">
-      {/* Stadium-at-night backdrop */}
-      <div aria-hidden className="pointer-events-none fixed inset-0 -z-10">
-        <div className="absolute inset-0 bg-[radial-gradient(ellipse_at_top,_rgba(16,185,129,0.16),_transparent_55%),radial-gradient(ellipse_at_bottom_right,_rgba(56,189,248,0.10),_transparent_50%)]" />
-        <div className="absolute inset-0 bg-[linear-gradient(to_bottom,rgba(5,7,13,0.1)_0%,#05070d_88%)]" />
-      </div>
-
+    <div className="min-h-dvh bg-paper">
       <Header
         status={status}
         latencyMs={latencyMs}
@@ -222,15 +220,19 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
         onOpenAuth={openAuth}
         onSignOut={signOut}
         onAdminSimulate={() => void handleAdminSimulate()}
+        onToast={showToast}
       />
 
-      <main className="mx-auto w-full max-w-6xl px-3 pb-16 pt-4 sm:px-6 sm:pt-6">
+      <main className="mx-auto w-full max-w-6xl px-3 pb-16 pt-4 sm:px-6 sm:pt-5">
+        {offline && (
+          <OfflineBanner matchId={matchId} lastSeq={match.lastSeq} restored={restoredFromSnapshot} />
+        )}
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start lg:gap-5">
           <div className="lg:col-span-12">
             <Scoreboard match={match} balls={balls} />
           </div>
 
-          {/* Left column on desktop; on mobile children participate in the single-column order */}
+          {/* Left column on desktop; on mobile children join the single-column order */}
           <div className="contents lg:col-span-7 lg:flex lg:flex-col lg:gap-5">
             <div className="order-2">
               <BallFeed balls={balls} match={match} />
@@ -248,6 +250,7 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
                 auth={auth}
                 myPredictions={myPredictions}
                 lastResult={lastResult}
+                offline={offline}
                 onNeedAuth={openAuth}
                 onPredictionCreated={handlePredictionCreated}
                 onLockedRefresh={handleLockedRefresh}
@@ -263,20 +266,22 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
                 matchId={matchId}
                 messages={chat}
                 auth={auth}
+                offline={offline}
                 onNeedAuth={openAuth}
                 onLocalMessage={pushLocalChat}
               />
             </div>
             <div className="order-5">
-              <AskPanel matchId={matchId} />
+              <AskPanel matchId={matchId} offline={offline} />
             </div>
           </div>
         </div>
 
-        <footer className="mt-8 flex flex-col items-center gap-1.5 text-center text-[11px] leading-relaxed text-slate-600">
+        <footer className="mt-8 flex flex-col items-center gap-1.5 border-t border-line pt-5 text-center text-[11px] leading-relaxed text-slate-500">
           <p>
-            Krikbuzz Live · demo simulator bowls continuously · scores, predictions, chat &amp;
-            commentary stream over a raw WebSocket.
+            Krikbuzz Match Centre (demo) · scores, predictions, chat &amp; commentary stream over a raw
+            WebSocket; the simulator bowls a ball roughly every 45 seconds so a full T20 plays out over
+            about 4.5 minutes.
           </p>
           <p>Prediction points: exact bucket = 10 · adjacent bucket = 3 · one pick per fan per over.</p>
         </footer>
@@ -294,15 +299,15 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
             key={toast.id}
             role="status"
             className={cn(
-              'kb-toast-in flex max-w-md items-center gap-2 rounded-full px-4 py-2.5 text-xs font-semibold shadow-2xl ring-1 backdrop-blur',
-              toast.tone === 'success' && 'bg-emerald-400/15 text-emerald-100 ring-emerald-300/30',
-              toast.tone === 'error' && 'bg-rose-500/15 text-rose-100 ring-rose-400/30',
-              toast.tone === 'info' && 'bg-slate-800/90 text-slate-100 ring-white/15',
+              'kb-toast-in flex max-w-md items-center gap-2 rounded-md border px-4 py-2.5 text-xs font-semibold shadow-lg',
+              toast.tone === 'success' && 'border-emerald-200 bg-emerald-50 text-emerald-800',
+              toast.tone === 'error' && 'border-red-200 bg-red-50 text-red-700',
+              toast.tone === 'info' && 'border-slate-200 bg-white text-slate-700',
             )}
           >
-            {toast.tone === 'success' && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-300" aria-hidden />}
-            {toast.tone === 'error' && <AlertTriangle className="h-4 w-4 shrink-0 text-rose-300" aria-hidden />}
-            {toast.tone === 'info' && <Info className="h-4 w-4 shrink-0 text-sky-300" aria-hidden />}
+            {toast.tone === 'success' && <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" aria-hidden />}
+            {toast.tone === 'error' && <AlertTriangle className="h-4 w-4 shrink-0 text-red-600" aria-hidden />}
+            {toast.tone === 'info' && <Info className="h-4 w-4 shrink-0 text-slate-500" aria-hidden />}
             <span>{toast.text}</span>
           </div>
         )}
@@ -313,30 +318,49 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
 
 function BootError({ loadError }: { loadError?: string | null }) {
   return (
-    <div className="flex min-h-dvh items-center justify-center px-4">
-      <div className="w-full max-w-md rounded-3xl border border-white/10 bg-white/[0.03] p-6 text-center shadow-2xl">
-        <div className="mx-auto grid h-12 w-12 place-items-center rounded-2xl bg-gradient-to-br from-emerald-300 via-teal-400 to-sky-500 text-xl font-black text-slate-950">
+    <div className="flex min-h-dvh items-center justify-center bg-paper px-4">
+      <div className="w-full max-w-md rounded-lg border border-line bg-white p-6 text-center shadow-sm">
+        <div className="mx-auto grid h-12 w-12 place-items-center rounded-md bg-brand text-xl font-black text-white">
           K
         </div>
-        <h1 className="mt-4 text-lg font-bold tracking-tight text-white">Match centre is warming up</h1>
-        <p className="mt-1.5 text-sm leading-relaxed text-slate-400">
+        <h1 className="mt-4 text-lg font-bold tracking-tight text-ink">Match centre is warming up</h1>
+        <p className="mt-1.5 text-sm leading-relaxed text-slate-600">
           {loadError ??
             'The live match data could not be loaded right now. The server or its database may still be starting up — retry in a moment.'}
         </p>
         <button
           type="button"
           onClick={() => window.location.reload()}
-          className="mt-5 inline-flex items-center gap-2 rounded-2xl bg-gradient-to-r from-emerald-300 to-teal-300 px-4 py-2.5 text-sm font-bold text-slate-950 shadow-lg shadow-emerald-500/20 transition hover:brightness-110"
+          className="mt-5 inline-flex items-center gap-2 rounded-md bg-brand px-4 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-brand-dark"
         >
           <RefreshCw className="h-4 w-4" aria-hidden />
           Retry
         </button>
-        <p className="mt-3 text-[11px] text-slate-600">
-          Krikbuzz Live — real-time cricket match centre.
-        </p>
+        <p className="mt-3 text-[11px] text-slate-400">Krikbuzz — live cricket scores &amp; match centre.</p>
       </div>
     </div>
   );
+}
+
+function OfflineSnapshotBoot({ loadError }: { loadError?: string | null }) {
+  const [snapshot, setSnapshot] = useState<StreamInitial | null | undefined>(undefined);
+
+  useEffect(() => {
+    const saved = loadLastMatchSnapshot();
+    setSnapshot(
+      saved ? { match: saved.match, balls: saved.balls, chat: saved.chat, summaries: saved.summaries } : null,
+    );
+  }, []);
+
+  if (snapshot === undefined) {
+    return (
+      <div className="flex min-h-dvh items-center justify-center bg-paper px-4 text-sm text-slate-500">
+        Loading your saved scorecard…
+      </div>
+    );
+  }
+  if (snapshot) return <LiveMatchCentre initial={snapshot} />;
+  return <BootError loadError={loadError} />;
 }
 
 export function MatchCentre({
@@ -346,6 +370,6 @@ export function MatchCentre({
   initial: StreamInitial | null;
   loadError?: string | null;
 }) {
-  if (!initial) return <BootError loadError={loadError} />;
+  if (!initial) return <OfflineSnapshotBoot loadError={loadError} />;
   return <LiveMatchCentre initial={initial} />;
 }

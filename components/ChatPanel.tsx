@@ -11,13 +11,14 @@ interface ChatPanelProps {
   matchId: string;
   messages: ChatMessage[];
   auth: AuthState | null;
+  offline?: boolean;
   onNeedAuth: () => void;
   onLocalMessage: (message: ChatMessage) => void;
 }
 
 const MAX_LENGTH = 300;
 
-export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage }: ChatPanelProps) {
+export function ChatPanel({ matchId, messages, auth, offline = false, onNeedAuth, onLocalMessage }: ChatPanelProps) {
   const [text, setText] = useState('');
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -53,6 +54,7 @@ export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage 
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
     event.preventDefault();
+    if (offline) return;
     if (!auth) {
       onNeedAuth();
       return;
@@ -103,21 +105,18 @@ export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage 
   const visible = messages.slice(-80);
 
   return (
-    <section
-      aria-label="Live fan chat"
-      className="flex flex-col rounded-3xl border border-white/10 bg-white/[0.03] p-4 shadow-xl sm:p-5"
-    >
-      <div className="flex items-start justify-between gap-3">
+    <section aria-label="Live fan chat" className="flex flex-col rounded-lg border border-line bg-white p-4 shadow-sm sm:p-5">
+      <div className="flex items-start justify-between gap-3 border-b border-line pb-3">
         <div className="flex items-start gap-2.5">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-teal-400/15 text-teal-300 ring-1 ring-teal-300/25">
-            <MessageCircle className="h-4.5 w-4.5" aria-hidden />
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-md bg-slate-100 text-slate-600 ring-1 ring-line">
+            <MessageCircle className="h-4 w-4" aria-hidden />
           </span>
           <div>
-            <h2 className="text-sm font-bold tracking-tight text-white sm:text-base">Fan chat</h2>
-            <p className="mt-0.5 text-xs text-slate-400">Live, moderated, 5 messages per 10 seconds.</p>
+            <h2 className="text-[15px] font-bold tracking-tight text-ink">Fan chat</h2>
+            <p className="mt-0.5 text-xs text-slate-500">Live, moderated, 5 messages per 10 seconds.</p>
           </div>
         </div>
-        <span className="hidden shrink-0 items-center gap-1 rounded-full bg-white/5 px-2.5 py-1 text-[10px] font-semibold text-slate-400 ring-1 ring-white/10 sm:inline-flex">
+        <span className="hidden shrink-0 items-center gap-1 rounded-full border border-line bg-slate-50 px-2 py-0.5 text-[10px] font-semibold text-slate-500 sm:inline-flex">
           <ShieldAlert className="h-3 w-3" aria-hidden />
           AI moderated
         </span>
@@ -126,16 +125,16 @@ export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage 
       {/* Messages */}
       <div
         ref={listRef}
-        className="kb-scroll mt-4 h-64 space-y-3 overflow-y-auto rounded-2xl bg-black/20 p-3 ring-1 ring-white/5 sm:h-72"
+        className="kb-scroll mt-3 h-64 space-y-3 overflow-y-auto rounded-md border border-line bg-slate-50 p-3 sm:h-72"
         role="log"
         aria-live="polite"
         aria-label="Chat messages"
       >
         {visible.length === 0 ? (
           <div className="flex h-full flex-col items-center justify-center text-center">
-            <MessageCircle className="h-6 w-6 text-slate-600" aria-hidden />
-            <p className="mt-2 text-sm font-semibold text-slate-300">No messages yet</p>
-            <p className="mt-1 max-w-[220px] text-xs text-slate-500">
+            <MessageCircle className="h-6 w-6 text-slate-300" aria-hidden />
+            <p className="mt-2 text-sm font-semibold text-slate-600">No messages yet</p>
+            <p className="mt-1 max-w-[220px] text-xs text-slate-400">
               {auth ? 'Be the first to get the crowd going.' : 'Sign in to start the conversation.'}
             </p>
           </div>
@@ -146,10 +145,8 @@ export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage 
               <div key={message.id} className={cn('flex items-end gap-2', mine && 'flex-row-reverse')}>
                 <span
                   className={cn(
-                    'grid h-7 w-7 shrink-0 place-items-center rounded-full text-[10px] font-black',
-                    mine
-                      ? 'bg-emerald-300 text-slate-950'
-                      : 'bg-white/10 text-slate-200 ring-1 ring-white/10',
+                    'grid h-7 w-7 shrink-0 place-items-center rounded-full text-[10px] font-bold',
+                    mine ? 'bg-brand text-white' : 'bg-slate-200 text-slate-600',
                   )}
                   aria-hidden
                 >
@@ -157,19 +154,15 @@ export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage 
                 </span>
                 <div
                   className={cn(
-                    'max-w-[80%] rounded-2xl px-3 py-2 ring-1',
-                    mine
-                      ? 'rounded-br-md bg-emerald-400/15 ring-emerald-300/25'
-                      : 'rounded-bl-md bg-white/[0.05] ring-white/10',
+                    'max-w-[80%] rounded-md border px-3 py-2',
+                    mine ? 'border-red-100 bg-red-50' : 'border-line bg-white',
                   )}
                 >
                   <div className={cn('flex items-baseline gap-2', mine && 'flex-row-reverse')}>
-                    <span className="text-[11px] font-bold text-slate-200">
-                      {mine ? 'You' : message.name}
-                    </span>
-                    <TimeAgo iso={message.createdAt} className="text-[10px] text-slate-500" />
+                    <span className="text-[11px] font-bold text-slate-700">{mine ? 'You' : message.name}</span>
+                    <TimeAgo iso={message.createdAt} className="text-[10px] text-slate-400" />
                   </div>
-                  <p className="mt-0.5 whitespace-pre-wrap break-words text-sm leading-snug text-slate-100">
+                  <p className="mt-0.5 whitespace-pre-wrap break-words text-sm leading-snug text-ink">
                     {message.text}
                   </p>
                 </div>
@@ -183,7 +176,7 @@ export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage 
       {error && (
         <div
           role="alert"
-          className="mt-3 flex items-start gap-2 rounded-2xl bg-rose-500/10 px-3 py-2.5 text-xs text-rose-200 ring-1 ring-rose-400/30"
+          className="mt-3 flex items-start gap-2 rounded-md border border-red-200 bg-red-50 px-3 py-2.5 text-xs text-red-700"
         >
           <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden />
           <p>{error}</p>
@@ -191,12 +184,16 @@ export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage 
       )}
 
       {/* Composer */}
-      {auth ? (
+      {offline ? (
+        <p className="mt-3 rounded-md border border-dashed border-line px-4 py-2.5 text-center text-xs text-slate-500">
+          Offline — showing saved chat read-only. Reconnect to send messages.
+        </p>
+      ) : auth ? (
         <form onSubmit={handleSubmit} className="mt-3">
           <label htmlFor="chat-input" className="sr-only">
             Chat message
           </label>
-          <div className="flex items-center gap-2 rounded-2xl bg-black/25 p-1.5 ring-1 ring-white/10 focus-within:ring-emerald-300/40">
+          <div className="flex items-center gap-2 rounded-md border border-line bg-white p-1.5 transition-colors focus-within:border-slate-400">
             <input
               id="chat-input"
               ref={inputRef}
@@ -211,12 +208,12 @@ export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage 
               autoComplete="off"
               enterKeyHint="send"
               disabled={sending}
-              className="min-w-0 flex-1 bg-transparent px-2.5 py-2 text-sm text-slate-100 placeholder:text-slate-500 focus:outline-none disabled:opacity-60"
+              className="min-w-0 flex-1 bg-transparent px-2 py-2 text-sm text-ink placeholder:text-slate-400 focus:outline-none disabled:opacity-60"
             />
             <button
               type="submit"
               disabled={sending || cooling || text.trim().length === 0}
-              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-xl bg-gradient-to-r from-emerald-300 to-teal-300 px-3.5 text-xs font-bold text-slate-950 shadow-lg shadow-emerald-500/15 transition hover:brightness-110 active:scale-[0.98] disabled:cursor-not-allowed disabled:opacity-40 disabled:shadow-none"
+              className="inline-flex h-9 shrink-0 items-center gap-1.5 rounded-md bg-brand px-3.5 text-xs font-semibold text-white transition-colors hover:bg-brand-dark disabled:cursor-not-allowed disabled:opacity-40"
             >
               {cooling ? (
                 <span className="tabular-nums">{cooldownSeconds}s</span>
@@ -228,9 +225,9 @@ export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage 
               )}
             </button>
           </div>
-          <div className="mt-1.5 flex items-center justify-between px-1 text-[10px] text-slate-500">
+          <div className="mt-1.5 flex items-center justify-between px-1 text-[10px] text-slate-400">
             <span>Chatting as {auth.user.name}</span>
-            <span className={cn('tabular-nums', text.length > 260 && 'text-amber-300')}>
+            <span className={cn('tabular-nums', text.length > 260 && 'text-amber-600')}>
               {text.trim().length}/{MAX_LENGTH}
             </span>
           </div>
@@ -239,7 +236,7 @@ export function ChatPanel({ matchId, messages, auth, onNeedAuth, onLocalMessage 
         <button
           type="button"
           onClick={onNeedAuth}
-          className="mt-3 w-full rounded-2xl bg-white/[0.06] px-4 py-2.5 text-xs font-semibold text-slate-200 ring-1 ring-white/10 transition hover:bg-white/10"
+          className="mt-3 h-10 w-full rounded-md border border-line bg-white px-4 text-xs font-semibold text-slate-700 transition-colors hover:border-slate-400 hover:text-ink"
         >
           Sign in to join the chat
         </button>

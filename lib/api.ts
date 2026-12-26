@@ -8,6 +8,12 @@ import type {
   MyPrediction,
   WireBall,
 } from './types';
+import type {
+  LiveMatchDetailResponse,
+  LiveMatchesResponse,
+  NewsCategoriesResponse,
+  NewsListResponse,
+} from './portal-types';
 
 export class ApiClientError extends Error {
   readonly status: number;
@@ -185,4 +191,54 @@ export async function simulateBall(matchId: string, token: string): Promise<Wire
     { method: 'POST', token, body: {} },
   );
   return res.ball;
+}
+
+// ── Portal: real live scores (Cricbuzz) + cricket news desk ──────────────────────────────────
+
+export function getLiveMatches(signal?: AbortSignal): Promise<LiveMatchesResponse> {
+  return request<LiveMatchesResponse>('/api/live/matches', { signal });
+}
+
+export function getLiveMatchDetail(id: string, signal?: AbortSignal): Promise<LiveMatchDetailResponse> {
+  return request<LiveMatchDetailResponse>(`/api/live/matches/${encodeURIComponent(id)}`, { signal });
+}
+
+export function getNews(
+  options: { category?: string | null; limit?: number } = {},
+  signal?: AbortSignal,
+): Promise<NewsListResponse> {
+  const params = new URLSearchParams();
+  if (options.category) params.set('category', options.category);
+  if (options.limit) params.set('limit', String(options.limit));
+  const query = params.toString();
+  return request<NewsListResponse>(`/api/news${query ? `?${query}` : ''}`, { signal });
+}
+
+export function getNewsCategories(signal?: AbortSignal): Promise<NewsCategoriesResponse> {
+  return request<NewsCategoriesResponse>('/api/news/categories', { signal });
+}
+
+export interface PushPublicKeyResponse {
+  publicKey: string | null;
+  enabled: boolean;
+}
+
+export function getPushPublicKey(): Promise<PushPublicKeyResponse> {
+  return request<PushPublicKeyResponse>('/api/push/public-key');
+}
+
+export interface BrowserPushSubscription {
+  endpoint: string;
+  keys: { p256dh: string; auth: string };
+}
+
+export function subscribePush(
+  token: string,
+  subscription: BrowserPushSubscription,
+): Promise<{ ok: boolean; subscription: { id: number; endpoint: string } }> {
+  return request('/api/push/subscribe', { method: 'POST', token, body: subscription });
+}
+
+export function unsubscribePush(token: string, endpoint: string): Promise<{ ok: boolean; removed: boolean }> {
+  return request('/api/push/unsubscribe', { method: 'POST', token, body: { endpoint } });
 }

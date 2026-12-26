@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { getBallsSince, getChat, getMatchDetail } from '@/lib/api';
+import { loadMatchSnapshot, saveMatchSnapshot } from '@/lib/offline';
 import type {
   ChatEvent,
   ChatMessage,
@@ -122,11 +123,47 @@ export function useMatchStream(initial: StreamInitial, matchId: string) {
   const [leaderboardVersion, setLeaderboardVersion] = useState(0);
   const [predictionsVersion, setPredictionsVersion] = useState(0);
   const [summaryPing, setSummaryPing] = useState(0);
+  const [hydrated, setHydrated] = useState(false);
+  const [restoredFromSnapshot, setRestoredFromSnapshot] = useState(false);
 
   // Highest ball seq received so far (durable cursor for reconnect/replay).
   const sinceRef = useRef<number>(
     Math.max(initial.match.lastSeq ?? 0, ...initial.balls.map((b) => b.seq), 0),
   );
+
+  // ── Offline snapshot: restore on an offline load, mirror on every update ──────────────
+  useEffect(() => {
+    let cancelled = false;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      const snapshot = loadMatchSnapshot(matchId);
+      if (snapshot) {
+        sinceRef.current = Math.max(
+          sinceRef.current,
+          snapshot.match.lastSeq ?? 0,
+          ...snapshot.balls.map((b) => b.seq),
+        );
+        setMatch(snapshot.match);
+        setBalls(snapshot.balls);
+        setChat(snapshot.chat);
+        setSummaries(snapshot.summaries);
+        setRestoredFromSnapshot(true);
+        setStatus('offline');
+      }
+    }
+    if (!cancelled) setHydrated(true);
+    return () => {
+      cancelled = true;
+    };
+  }, [matchId]);
+
+  useEffect(() => {
+    if (!hydrated) return;
+    // Debounced mirror of the latest scorecard/feed/chat so an offline reload can render it.
+    const timer = setTimeout(() => {
+      saveMatchSnapshot(matchId, { match, balls, chat, summaries });
+    }, 200);
+    return () => clearTimeout(timer);
+  }, [hydrated, matchId, match, balls, chat, summaries]);
 
   const refreshMatch = useCallback(async () => {
     try {
@@ -436,6 +473,7 @@ export function useMatchStream(initial: StreamInitial, matchId: string) {
     leaderboardVersion,
     predictionsVersion,
     summaryPing,
+    restoredFromSnapshot,
     pushLocalChat,
     dismissResult,
     refreshMatch,

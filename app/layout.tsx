@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { PwaProvider } from '@/components/PwaProvider';
 import './globals.css';
 
 function resolveMetadataBase(): URL | undefined {
@@ -13,23 +14,36 @@ function resolveMetadataBase(): URL | undefined {
 export const metadata: Metadata = {
   metadataBase: resolveMetadataBase(),
   title: {
-    default: 'Krikbuzz Live — Real-time Cricket Match Centre',
-    template: '%s · Krikbuzz Live',
+    default: 'Krikbuzz — Live Cricket Scores, News & Match Centre',
+    template: '%s · Krikbuzz',
   },
   description:
-    'Live cricket scorecard, ball-by-ball feed with AI commentary, over predictions, fan chat, leaderboard and a grounded Ask-the-match assistant.',
-  applicationName: 'Krikbuzz Live',
+    'Live cricket scores, real cricket news, and an interactive match centre with ball-by-ball updates, over predictions, fan chat, leaderboard, innings summaries and a grounded Ask-the-match assistant.',
+  applicationName: 'Krikbuzz',
+  manifest: '/manifest.webmanifest',
+  appleWebApp: {
+    capable: true,
+    title: 'Krikbuzz',
+    statusBarStyle: 'default',
+  },
+  icons: {
+    icon: [
+      { url: '/icons/icon-192.png', sizes: '192x192', type: 'image/png' },
+      { url: '/icons/icon-512.png', sizes: '512x512', type: 'image/png' },
+    ],
+    apple: [{ url: '/icons/apple-touch-icon.png', sizes: '180x180', type: 'image/png' }],
+  },
   openGraph: {
-    title: 'Krikbuzz Live — Real-time Cricket Match Centre',
+    title: 'Krikbuzz — Live Cricket Scores, News & Match Centre',
     description:
-      'Predict the next over, chat with the crowd, and follow every ball live with grounded AI commentary.',
+      'Follow live scores, read the latest cricket news, and play along with over predictions, fan chat and innings summaries.',
     type: 'website',
-    siteName: 'Krikbuzz Live',
+    siteName: 'Krikbuzz',
   },
   twitter: {
     card: 'summary',
-    title: 'Krikbuzz Live',
-    description: 'Real-time cricket match centre with predictions, chat and grounded AI.',
+    title: 'Krikbuzz',
+    description: 'Live cricket scores, news and an interactive match centre.',
   },
 };
 
@@ -37,14 +51,16 @@ export const viewport: Viewport = {
   width: 'device-width',
   initialScale: 1,
   viewportFit: 'cover',
-  themeColor: '#05070d',
-  colorScheme: 'dark',
+  themeColor: '#ffffff',
+  colorScheme: 'light',
 };
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en">
-      <body className="min-h-dvh bg-[#05070d] font-sans text-slate-100 antialiased">{children}</body>
+      <body className="min-h-dvh bg-white font-sans text-ink antialiased">
+        <PwaProvider>{children}</PwaProvider>
+      </body>
     </html>
   );
 }
