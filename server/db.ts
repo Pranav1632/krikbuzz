@@ -10,10 +10,14 @@ export function getPool(): pg.Pool {
       process.env.DATABASE_URL ?? 'postgres://krikbuzz:krikbuzz@localhost:5433/krikbuzz';
     const useSsl =
       (process.env.DATABASE_SSL ?? '').toLowerCase() === 'true' ||
-      /[?&]sslmode=require/.test(connectionString);
+      /[?&]sslmode=require\b/.test(connectionString);
+    // Verify the server certificate by default. Only an explicit opt-in
+    // (DATABASE_SSL_INSECURE=true) disables verification for providers with an
+    // unverifiable chain; never silently accept any certificate.
+    const allowInsecureSsl = (process.env.DATABASE_SSL_INSECURE ?? '').trim().toLowerCase() === 'true';
     const pool = new pg.Pool({
       connectionString,
-      ssl: useSsl ? { rejectUnauthorized: false } : undefined,
+      ssl: useSsl ? { rejectUnauthorized: !allowInsecureSsl } : undefined,
       max: Number(process.env.PG_POOL_MAX ?? 10),
       idleTimeoutMillis: 10_000,
       connectionTimeoutMillis: 8_000,
@@ -56,6 +60,22 @@ export async function withTransaction<T>(fn: (client: pg.PoolClient) => Promise<
 
 export async function applySchema(): Promise<void> {
   await getPool().query(SCHEMA_SQL);
+}
+
+export function getPoolStats(): {
+  initialized: boolean;
+  totalCount: number;
+  idleCount: number;
+  waitingCount: number;
+} {
+  const pool = globalForDb.__kbPool;
+  if (!pool) return { initialized: false, totalCount: 0, idleCount: 0, waitingCount: 0 };
+  return {
+    initialized: true,
+    totalCount: pool.totalCount,
+    idleCount: pool.idleCount,
+    waitingCount: pool.waitingCount,
+  };
 }
 
 export async function closeDb(): Promise<void> {
