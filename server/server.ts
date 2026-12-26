@@ -18,6 +18,8 @@ import { closeRedis } from './redis';
 import { getHub } from './ws/hub';
 import { seedDatabase } from './services/seed';
 import { startSimulatorLoop, type SimulatorLoopHandle } from './services/simulatorLoop';
+import { startLivePoller, type LiveRuntimeHandle } from './services/liveService';
+import { startNewsPoller, type NewsPollerHandle } from './services/newsService';
 
 async function withRetry<T>(label: string, fn: () => Promise<T>, attempts = 20): Promise<T> {
   let lastError: unknown;
@@ -58,6 +60,10 @@ async function main(): Promise<void> {
   const hub = getHub();
   hub.start();
   const simulator: SimulatorLoopHandle = startSimulatorLoop();
+  // Real upstream feeds: Cricbuzz live-score poller + news desk (scrape -> AI -> DB).
+  // Both are no-ops when LIVE_DISABLED / NEWS_DISABLED are set and never throw at startup.
+  const livePoller: LiveRuntimeHandle | null = startLivePoller();
+  const newsPoller: NewsPollerHandle | null = startNewsPoller();
 
   // 4. HTTP server: /ws upgrades go to the hub, everything else to Next.
   const server = http.createServer((req, res) => {
@@ -103,6 +109,8 @@ async function main(): Promise<void> {
     const force = setTimeout(() => process.exit(0), 5000);
     force.unref();
     try {
+      livePoller?.stop();
+      newsPoller?.stop();
       await simulator.stop();
       await hub.close();
       await new Promise<void>((resolve) => server.close(() => resolve()));

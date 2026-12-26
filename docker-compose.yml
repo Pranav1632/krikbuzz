@@ -31,5 +31,51 @@ services:
       timeout: 3s
       retries: 20
 
+  # ── G1 proof (optional profile): two independent app instances sharing Postgres + Redis ──
+  #   docker compose --profile cluster up -d --build api1 api2
+  # Both connect to the same Redis: balls published by the simulator leader on one instance
+  # fan out to WS clients on both. Try /ws on :3101 and :3102 and compare pings/latency.
+  api1:
+    build: .
+    profiles: ['cluster']
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      WEB_CONCURRENCY: 1
+      DATABASE_URL: postgres://krikbuzz:krikbuzz@postgres:5432/krikbuzz
+      DATABASE_SSL: 'false'
+      REDIS_URL: redis://redis:6379
+      PUBLIC_URL: http://localhost:3101
+    ports:
+      - '3101:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
+  api2:
+    build: .
+    profiles: ['cluster']
+    restart: unless-stopped
+    env_file: [.env]
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      WEB_CONCURRENCY: 1
+      DATABASE_URL: postgres://krikbuzz:krikbuzz@postgres:5432/krikbuzz
+      DATABASE_SSL: 'false'
+      REDIS_URL: redis://redis:6379
+      PUBLIC_URL: http://localhost:3102
+    ports:
+      - '3102:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+
 volumes:
   krikbuzz_pgdata:

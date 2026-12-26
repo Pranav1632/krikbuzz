@@ -507,7 +507,7 @@ async function render(route: Route, facts: AskFacts): Promise<BuiltAnswer | null
 
 async function classifyWithLlm(question: string): Promise<Route | null> {
   const provider = getLlmProvider();
-  if (provider.kind !== 'gemini') return null;
+  if (provider.kind !== 'plan2api') return null;
   const result = await provider.classifyAsk({ question, intents: [...ALLOWED_INTENTS] });
   if (!result || !result.answerable) return null;
   if (!(ALLOWED_INTENTS as readonly string[]).includes(result.intent) || result.intent === 'unsupported') {

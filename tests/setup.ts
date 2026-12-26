@@ -8,7 +8,9 @@ process.env.DATABASE_URL = process.env.TEST_DATABASE_URL;
 process.env.REDIS_URL = '';
 process.env.BUS_MODE = 'local';
 process.env.LLM_MODE = 'mock';
-process.env.GEMINI_API_KEY = '';
+process.env.PLAN2API_KEY = '';
+process.env.VAPID_PUBLIC_KEY = '';
+process.env.VAPID_PRIVATE_KEY = '';
 process.env.JWT_SECRET = 'test-only-jwt-secret-0123456789abcdef0123456789abcdef';
 process.env.ADMIN_EMAIL = 'admin@krikbuzz.test';
 process.env.ADMIN_PASSWORD = 'Admin@12345';
@@ -17,6 +19,9 @@ process.env.SEED_FAN_EMAIL = 'fan@krikbuzz.test';
 process.env.SEED_FAN_PASSWORD = 'Fan@12345';
 process.env.SEED_FAN_NAME = 'Demo Fan';
 process.env.SIM_TARGET_MS = '2000';
+// Unit/integration tests never hit upstream cricket sites or start background feed loops.
+process.env.LIVE_DISABLED = 'true';
+process.env.NEWS_DISABLED = 'true';
 
 afterAll(async () => {
   const { closeDb } = await import('../server/db');

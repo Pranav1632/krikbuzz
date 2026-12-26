@@ -70,7 +70,7 @@ export async function createPendingSummaryTx(
 
 /**
  * Generates the G2 innings summary + 3 highlights.
- * Gemini output must pass grounding validation (all numbers from facts, 3 highlights, length caps);
+ * LLM output must pass grounding validation (all numbers from facts, 3 highlights, length caps);
  * otherwise the deterministic grounded template is stored. Never throws to the caller.
  */
 export async function processSummaryJob(input: {
@@ -87,7 +87,7 @@ export async function processSummaryJob(input: {
 
   try {
     const provider = getLlmProvider();
-    if (provider.kind === 'gemini') {
+    if (provider.kind === 'plan2api') {
       const raw = await provider.generateSummary({ facts });
       if (raw) {
         const allowed = allowedNumbersForFacts(facts);
@@ -102,7 +102,7 @@ export async function processSummaryJob(input: {
           };
           source = 'ai';
         } else {
-          console.warn(`[summary] Gemini output rejected by grounding validator (cycle ${cycle}, innings ${innings})`);
+          console.warn(`[summary] LLM output rejected by grounding validator (cycle ${cycle}, innings ${innings})`);
         }
       }
     }

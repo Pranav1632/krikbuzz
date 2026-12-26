@@ -60,6 +60,37 @@ export const simulateSchema = z.object({
     .optional(),
 });
 
+export const pushSubscriptionSchema = z.object({
+  endpoint: z
+    .string({ error: 'endpoint is required.' })
+    .trim()
+    .min(1, { error: 'endpoint is required.' })
+    .max(2048, { error: 'endpoint is too long.' })
+    .refine((value) => /^https:\/\/\S+$/i.test(value), {
+      error: 'endpoint must be an https URL.',
+    }),
+  keys: z.object({
+    p256dh: z
+      .string({ error: 'keys.p256dh is required.' })
+      .trim()
+      .min(1, { error: 'keys.p256dh is required.' })
+      .max(512),
+    auth: z
+      .string({ error: 'keys.auth is required.' })
+      .trim()
+      .min(1, { error: 'keys.auth is required.' })
+      .max(512),
+  }),
+});
+
+export const pushUnsubscribeSchema = z.object({
+  endpoint: z
+    .string({ error: 'endpoint is required.' })
+    .trim()
+    .min(1, { error: 'endpoint is required.' })
+    .max(2048),
+});
+
 export type SignupInput = z.infer<typeof signupSchema>;
 export type LoginInput = z.infer<typeof loginSchema>;
 export type PredictionInput = z.infer<typeof predictionSchema>;

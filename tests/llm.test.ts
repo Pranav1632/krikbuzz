@@ -1,8 +1,11 @@
-import { afterEach, describe, expect, it } from 'vitest';
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InningsFacts } from '@/server/domain/cricket';
 import type { WireBall } from '@/server/services/ballMapper';
 import type { LlmProvider } from '@/server/llm/types';
 import { MockProvider } from '@/server/llm/mock';
+import { Plan2ApiProvider } from '@/server/llm/plan2api';
 import { getLlmProvider, resetLlmProvider } from '@/server/llm/provider';
 import { fallbackSummary } from '@/server/llm/templates';
 import {
@@ -307,7 +310,11 @@ describe('moderation Layer-1 blocklist', () => {
 describe('LLM provider selection + mock provider', () => {
   afterEach(() => {
     process.env.LLM_MODE = 'mock';
-    process.env.GEMINI_API_KEY = '';
+    process.env.PLAN2API_KEY = '';
+    delete process.env.PLAN2API_BASE_URL;
+    delete process.env.PLAN2API_MODEL;
+    delete process.env.PLAN2API_REASONING_EFFORT;
+    delete process.env.PLAN2API_MAX_CONCURRENCY;
     delete (globalThis as Record<string, unknown>).__kbLlm;
     resetLlmProvider();
   });
@@ -322,18 +329,56 @@ describe('LLM provider selection + mock provider', () => {
     expect(await provider.classifyAsk()).toBeNull();
   });
 
-  it('uses the mock provider in mock mode, and falls back to mock when a Gemini key is missing', () => {
+  it('uses the mock provider in mock mode, and falls back to mock when a Plan2API key is missing', () => {
     process.env.LLM_MODE = 'mock';
-    process.env.GEMINI_API_KEY = '';
+    process.env.PLAN2API_KEY = '';
     const a = getLlmProvider();
     expect(a.kind).toBe('mock');
 
-    // Even in gemini mode without a key, it must degrade to mock rather than crash.
+    // Even in plan2api mode without a key, it must degrade to mock rather than crash.
     delete (globalThis as Record<string, unknown>).__kbLlm;
-    process.env.LLM_MODE = 'gemini';
-    process.env.GEMINI_API_KEY = '';
+    process.env.LLM_MODE = 'plan2api';
+    process.env.PLAN2API_KEY = '';
     const b = getLlmProvider();
     expect(b.kind).toBe('mock');
+  });
+
+  it('selects Plan2ApiProvider when PLAN2API_KEY is present, with the documented defaults', () => {
+    delete (globalThis as Record<string, unknown>).__kbLlm;
+    process.env.LLM_MODE = 'plan2api';
+    process.env.PLAN2API_KEY = 'test-plan2api-key';
+    const provider = getLlmProvider();
+    expect(provider.kind).toBe('plan2api');
+    const p2a = provider as Plan2ApiProvider;
+    expect(p2a.baseURL).toBe('https://api.plan2api.com/v1');
+    expect(p2a.model).toBe('gemini/gemini-4-hydrogen-xhigh');
+    expect(p2a.reasoningEffort).toBe('low');
+    expect(p2a.maxConcurrency).toBe(3);
+
+    // Unset mode + key also auto-selects plan2api; env overrides apply.
+    delete (globalThis as Record<string, unknown>).__kbLlm;
+    resetLlmProvider();
+    process.env.LLM_MODE = '';
+    process.env.PLAN2API_BASE_URL = 'https://example.test/v1';
+    process.env.PLAN2API_MODEL = 'custom/model';
+    process.env.PLAN2API_REASONING_EFFORT = 'medium';
+    const auto = getLlmProvider() as Plan2ApiProvider;
+    expect(auto.kind).toBe('plan2api');
+    expect(auto.baseURL).toBe('https://example.test/v1');
+    expect(auto.model).toBe('custom/model');
+    expect(auto.reasoningEffort).toBe('medium');
+
+    // "off" omits reasoning_effort; unknown values fall back to low.
+    expect(new Plan2ApiProvider('k', { reasoningEffort: 'off' }).reasoningEffort).toBeNull();
+    expect(new Plan2ApiProvider('k', { reasoningEffort: 'turbo' }).reasoningEffort).toBe('low');
+
+    // Concurrency override: positive integers only, clamped to 16; bad values fall back to 3.
+    process.env.PLAN2API_MAX_CONCURRENCY = '2';
+    expect(new Plan2ApiProvider('k').maxConcurrency).toBe(2);
+    expect(new Plan2ApiProvider('k', { maxConcurrency: 99 }).maxConcurrency).toBe(16);
+    expect(new Plan2ApiProvider('k', { maxConcurrency: 0 }).maxConcurrency).toBe(1);
+    process.env.PLAN2API_MAX_CONCURRENCY = 'lots';
+    expect(new Plan2ApiProvider('k').maxConcurrency).toBe(3);
   });
 
   it('refusal text is a plain grounded sentence with no digits', () => {
@@ -351,8 +396,257 @@ describe('LlmProvider type contract', () => {
       generateSummary: async () => ({ summary: 's', highlights: ['a', 'b', 'c'] }),
       moderateMessage: async () => ({ blocked: true, category: 'abuse' }),
       classifyAsk: async () => ({ intent: 'score', answerable: true }),
+      analyzeNews: async () => ({ summary: 'India beat Australia in the Boxing Day Test.', category: 'International', tags: ['India'] }),
     };
     expect((await custom.generateCommentary({ ball: makeBall() }))?.startsWith('SIX!')).toBe(true);
     expect((await custom.classifyAsk({ question: 'q', intents: [] }))?.intent).toBe('score');
+    expect((await custom.analyzeNews({ title: 't', excerpt: 'e' }))?.category).toBe('International');
+  });
+});
+
+interface RecordedRequest {
+  url: string;
+  headers: http.IncomingHttpHeaders;
+  body: Record<string, unknown>;
+}
+
+interface MockGateway {
+  baseURL: string;
+  requests: RecordedRequest[];
+  close: () => Promise<void>;
+}
+
+type GatewayReply = { status?: number; content?: string; contentParts?: unknown[]; raw?: unknown };
+type GatewayResponder = (
+  body: Record<string, unknown>,
+  attempt: number,
+) => GatewayReply | Promise<GatewayReply>;
+
+async function startGateway(responder: GatewayResponder): Promise<MockGateway> {
+  const requests: RecordedRequest[] = [];
+  const server = http.createServer((req, res) => {
+    let raw = '';
+    req.on('data', (chunk) => {
+      raw += chunk;
+    });
+    req.on('end', () => {
+      const body = raw ? (JSON.parse(raw) as Record<string, unknown>) : {};
+      requests.push({ url: req.url ?? '', headers: req.headers, body });
+      void Promise.resolve(responder(body, requests.length)).then((result) => {
+        const status = result.status ?? 200;
+        const payload =
+          result.raw !== undefined
+            ? result.raw
+            : {
+                id: 'chatcmpl-test',
+                object: 'chat.completion',
+                created: 1,
+                model: body.model,
+                choices: [
+                  {
+                    index: 0,
+                    finish_reason: 'stop',
+                    message: {
+                      role: 'assistant',
+                      content:
+                        result.contentParts !== undefined
+                          ? result.contentParts
+                          : (result.content ?? '{}'),
+                    },
+                  },
+                ],
+              };
+        res.writeHead(status, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(payload));
+      });
+    });
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+  const { port } = server.address() as AddressInfo;
+  return {
+    baseURL: `http://127.0.0.1:${port}/v1`,
+    requests,
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
+describe('Plan2ApiProvider (OpenAI-compatible gateway)', () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      const fn = cleanups.pop();
+      if (fn) await fn();
+    }
+  });
+
+  async function gateway(responder: GatewayResponder): Promise<MockGateway> {
+    const gw = await startGateway(responder);
+    cleanups.push(gw.close);
+    return gw;
+  }
+
+  it('sends chat/completions with the gateway base URL, bearer key, model and JSON mode', async () => {
+    const gw = await gateway(() => ({
+      content: JSON.stringify({ line: 'FOUR! Arjun Sharma finds the gap at cover.' }),
+    }));
+    const provider = new Plan2ApiProvider('p2a-secret-key', {
+      baseURL: gw.baseURL,
+      model: 'gemini/gemini-4-hydrogen-xhigh',
+    });
+    const line = await provider.generateCommentary({ ball: makeBall() });
+    expect(line).toBe('FOUR! Arjun Sharma finds the gap at cover.');
+
+    expect(gw.requests).toHaveLength(1);
+    const req = gw.requests[0];
+    expect(req.url).toBe('/v1/chat/completions');
+    expect(req.headers.authorization).toBe('Bearer p2a-secret-key');
+    expect(req.body.model).toBe('gemini/gemini-4-hydrogen-xhigh');
+    expect(req.body.reasoning_effort).toBe('low');
+    expect(req.body.response_format).toEqual({ type: 'json_object' });
+    expect(req.body.temperature).toBeGreaterThan(0.5);
+    expect(typeof req.body.max_tokens).toBe('number');
+    const messages = req.body.messages as Array<{ role: string; content: string }>;
+    expect(messages[0].role).toBe('system');
+    expect(messages[1].role).toBe('user');
+    // Prompt carries only structured ball facts (grounding input).
+    const payload = JSON.parse(messages[1].content) as Record<string, unknown>;
+    expect(payload).toMatchObject({ batter: 'Arjun Sharma', runs: 1, score: { runs: 45, wickets: 1 } });
+  });
+
+  it('accepts fenced JSON and content-part arrays from the gateway', async () => {
+    const gw = await gateway((_body, attempt) =>
+      attempt === 1
+        ? { content: '```json\n{"line":"Tidy single to mid-on."}\n```' }
+        : { contentParts: [{ type: 'text', text: '{"line":"Content parts work too."}' }] },
+    );
+    const provider = new Plan2ApiProvider('k', { baseURL: gw.baseURL });
+    expect(await provider.generateCommentary({ ball: makeBall() })).toBe('Tidy single to mid-on.');
+    expect(await provider.generateCommentary({ ball: makeBall() })).toBe('Content parts work too.');
+  });
+
+  it('retries once without response_format when the gateway rejects JSON mode', async () => {
+    const gw = await gateway((body) => {
+      if (body.response_format) {
+        return {
+          status: 400,
+          raw: { error: { message: 'response_format is not supported by this model', type: 'invalid_request_error' } },
+        };
+      }
+      return { content: JSON.stringify({ line: 'Bowled him! Cleaned up.' }) };
+    });
+    const provider = new Plan2ApiProvider('k', { baseURL: gw.baseURL });
+    expect(await provider.generateCommentary({ ball: makeBall() })).toBe('Bowled him! Cleaned up.');
+    expect(gw.requests).toHaveLength(2);
+    expect(gw.requests[0].body.response_format).toEqual({ type: 'json_object' });
+    expect(gw.requests[1].body.response_format).toBeUndefined();
+  });
+
+  it('returns null (falls back to templates) on invalid JSON, gateway errors and timeouts', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const badJson = await gateway(() => ({ content: 'not json at all' }));
+      const p1 = new Plan2ApiProvider('k', { baseURL: badJson.baseURL });
+      expect(await p1.generateCommentary({ ball: makeBall() })).toBeNull();
+
+      const failing = await gateway(() => ({ status: 500, raw: { error: { message: 'upstream exploded' } } }));
+      const p2 = new Plan2ApiProvider('k', { baseURL: failing.baseURL });
+      expect(await p2.moderateMessage({ text: 'hello' })).toBeNull();
+      expect(failing.requests).toHaveLength(1); // maxRetries: 0 — fail fast so the feed never waits
+
+      // Unreachable gateway → null, never throws.
+      const p3 = new Plan2ApiProvider('k', { baseURL: 'http://127.0.0.1:9/v1', model: 'm' });
+      expect(await p3.generateCommentary({ ball: makeBall() })).toBeNull();
+    } finally {
+      errSpy.mockRestore();
+    }
+  });
+
+  it('caps in-flight gateway requests at maxConcurrency and queues the rest', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const gw = await gateway(async () => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      inFlight -= 1;
+      return { content: JSON.stringify({ line: 'Tidy single to mid-on.' }) };
+    });
+    const provider = new Plan2ApiProvider('k', { baseURL: gw.baseURL, maxConcurrency: 2 });
+    const results = await Promise.all(
+      [1, 2, 3, 4, 5].map(() => provider.generateCommentary({ ball: makeBall() })),
+    );
+    expect(results).toEqual(Array(5).fill('Tidy single to mid-on.'));
+    expect(gw.requests).toHaveLength(5);
+    expect(peak).toBe(2);
+  });
+
+  it('keeps the active count at one with maxConcurrency 1 across overlapping call types', async () => {
+    let inFlight = 0;
+    let peak = 0;
+    const gw = await gateway(async (body) => {
+      inFlight += 1;
+      peak = Math.max(peak, inFlight);
+      await new Promise((resolve) => setTimeout(resolve, 40));
+      inFlight -= 1;
+      const isModeration = String((body.messages as Array<{ content: string }>)[0]?.content).includes('moderator');
+      return {
+        content: isModeration
+          ? JSON.stringify({ blocked: false, category: 'none' })
+          : JSON.stringify({ line: 'Tidy single to mid-on.' }),
+      };
+    });
+    const provider = new Plan2ApiProvider('k', { baseURL: gw.baseURL, maxConcurrency: 1 });
+    const [line, verdict] = await Promise.all([
+      provider.generateCommentary({ ball: makeBall() }),
+      provider.moderateMessage({ text: 'great shot' }),
+    ]);
+    expect(line).toBe('Tidy single to mid-on.');
+    expect(verdict).toEqual({ blocked: false, category: 'none' });
+    expect(gw.requests).toHaveLength(2);
+    expect(peak).toBe(1);
+  });
+
+  it('validates structured summary shape and parses moderation + ask routing', async () => {
+    const responses: Array<{ content: string }> = [
+      { content: JSON.stringify({ summary: 'Good over.', highlights: ['only one'] }) },
+      {
+        content: JSON.stringify({
+          summary: 'Good over.',
+          highlights: ['a', 'b', 'c'],
+        }),
+      },
+      { content: JSON.stringify({ blocked: true, category: 'abuse' }) },
+      {
+        content: JSON.stringify({
+          intent: 'batter_stats',
+          answerable: true,
+          batter: 'Arjun Sharma',
+          over: 3,
+          unknown: 'ignored',
+        }),
+      },
+    ];
+    const gw = await gateway(() => responses.shift() ?? { content: '{}' });
+    const provider = new Plan2ApiProvider('k', { baseURL: gw.baseURL });
+
+    expect(await provider.generateSummary({ facts: SAMPLE_FACTS })).toBeNull();
+    expect(await provider.generateSummary({ facts: SAMPLE_FACTS })).toEqual({
+      summary: 'Good over.',
+      highlights: ['a', 'b', 'c'],
+    });
+    expect(await provider.moderateMessage({ text: 'something abusive' })).toEqual({
+      blocked: true,
+      category: 'abuse',
+    });
+    const route = await provider.classifyAsk({
+      question: 'How is Arjun Sharma batting?',
+      intents: ['batter_stats', 'unsupported'],
+    });
+    expect(route).toEqual({
+      intent: 'batter_stats',
+      answerable: true,
+      params: { batter: 'Arjun Sharma' },
+    });
   });
 });

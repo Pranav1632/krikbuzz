@@ -1,0 +1,26 @@
+# Krikbuzz Live — Caddy reverse proxy (automatic HTTPS via Let's Encrypt).
+# DOMAIN and ACME_EMAIL are provided by docker-compose.prod.yml (from deploy/.env).
+
+{
+	email {$ACME_EMAIL}
+}
+
+{$DOMAIN} {
+	encode zstd gzip
+
+	# Everything (SSR UI, REST route handlers, /ws WebSocket) goes to the custom Node server.
+	# Caddy's reverse_proxy forwards Upgrade headers automatically for WebSockets.
+	reverse_proxy app:3000
+
+	header {
+		-Server
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+	}
+
+	# The service worker must always revalidate so new builds roll out immediately.
+	@sw path /sw.js
+	header @sw Cache-Control "no-cache, no-store, must-revalidate"
+}

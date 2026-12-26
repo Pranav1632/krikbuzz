@@ -18,11 +18,14 @@ export function getJwtSecret(): Uint8Array {
   return new TextEncoder().encode(secret);
 }
 
+export const DEFAULT_SIM_TARGET_MS = 45_000;
+
 export function getSimTargetMs(): number {
-  const raw = Number(process.env.SIM_TARGET_MS ?? 2000);
-  if (!Number.isFinite(raw)) return 2000;
-  // Never let configuration break the "at least one ball every 3 s" contract.
-  return Math.min(2300, Math.max(500, raw));
+  const raw = Number(process.env.SIM_TARGET_MS ?? DEFAULT_SIM_TARGET_MS);
+  if (!Number.isFinite(raw)) return DEFAULT_SIM_TARGET_MS;
+  // 45 s per ball => a 6-ball over takes ~4.5 minutes (the product pace).
+  // Set SIM_TARGET_MS=2000 to restore the fast demo cadence (one ball every ~2 s).
+  return Math.min(60_000, Math.max(500, Math.round(raw)));
 }
 
 export function isProduction(): boolean {

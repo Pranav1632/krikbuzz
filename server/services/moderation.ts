@@ -120,7 +120,7 @@ async function logModerationEvent(
 /**
  * Layered moderation:
  *  1. blocklist (instant, deterministic)
- *  2. Gemini JSON classifier for subtle abuse/hate/threats (cached, 2 s timeout)
+ *  2. LLM JSON classifier (Plan2API) for subtle abuse/hate/threats (cached, 2 s timeout)
  * On LLM timeout/unavailability the clean Layer-1 verdict is the fail-safe.
  */
 export async function moderateChatMessage(input: {
@@ -137,7 +137,7 @@ export async function moderateChatMessage(input: {
   }
 
   const provider = getLlmProvider();
-  if (provider.kind === 'gemini') {
+  if (provider.kind === 'plan2api') {
     const normalized = normalizeForWords(text);
     const key = cacheKey(normalized);
     const now = Date.now();

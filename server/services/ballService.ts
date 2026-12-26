@@ -14,6 +14,7 @@ import type { BallRow, WireBall } from './ballMapper';
 import { serializeBallRow } from './ballMapper';
 import { enqueueCommentary } from './commentary';
 import { getLeaderboardTop } from './predictionService';
+import { sendWicketPush } from './pushService';
 import { runRetention } from './retention';
 import { createPendingSummaryTx, enqueueSummaryJob } from './summaryService';
 
@@ -271,6 +272,12 @@ export async function simulateNextBall(
 
   if (runJobs) {
     enqueueCommentary(matchId, committed.ball);
+    if (committed.ball.isWicket) {
+      // Wicket push notifications run off the hot path; failures are logged and swallowed.
+      void sendWicketPush({ matchId, ball: committed.ball }).catch((err) =>
+        console.error('[ball] wicket push failed:', err instanceof Error ? err.message : err),
+      );
+    }
     if (committed.summaryId !== null && committed.inningsFacts) {
       enqueueSummaryJob({
         summaryId: committed.summaryId,

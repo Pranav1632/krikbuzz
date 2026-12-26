@@ -149,6 +149,12 @@ async function main(): Promise<void> {
   console.log('1) Health');
   const health = await api('/api/health');
   check('GET /api/health -> 200 {status:"ok"}', health.status === 200 && health.body?.status === 'ok');
+  // Demo cadence: the contract ticker is 2 s, but the live demo deliberately runs a calmer
+  // 45 s/ball pace (`SIM_TARGET_MS=45000`). On a slow cadence the realtime checks below drive
+  // real balls through the admin-only simulate endpoint instead of waiting a minute per ball.
+  const simTargetMs = Number(health.body?.simTargetMs ?? 2000);
+  const slowPace = Number.isFinite(simTargetMs) && simTargetMs > 5000;
+  console.log(`  cadence: ${Number.isFinite(simTargetMs) ? simTargetMs : 2000} ms/ball${slowPace ? ' (slow pace: realtime checks pump admin balls)' : ''}`);
 
   // ── 2. Auth ─────────────────────────────────────────────────────────────
   console.log('\n2) Auth');
@@ -190,6 +196,27 @@ async function main(): Promise<void> {
   check('GET /api/matches -> includes live demo match', matches.status === 200 && Boolean(demo) && demo.status === 'live');
   const matchId: string = demo?.id ?? MATCH_ID;
 
+  let adminToken: string | null = null;
+  const ensureAdmin = async (): Promise<string | null> => {
+    if (adminToken) return adminToken;
+    if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) return null;
+    const res = await api('/api/auth/login', {
+      method: 'POST',
+      body: { email: process.env.ADMIN_EMAIL, password: process.env.ADMIN_PASSWORD },
+    });
+    if (res.status === 200 && res.body?.user?.role === 'admin') adminToken = res.body.token;
+    return adminToken;
+  };
+  const pumpBall = async (): Promise<any | null> => {
+    const t = await ensureAdmin();
+    if (!t) return null;
+    const res = await api(`/api/matches/${matchId}/simulate`, { method: 'POST', token: t, body: { count: 1 } });
+    return res.status === 200 ? (res.body?.ball ?? null) : null;
+  };
+  if (slowPace && !(await ensureAdmin())) {
+    console.log('  WARN  slow cadence without admin creds — realtime checks will wait on the real ticker');
+  }
+
   const currentSeq = Number(demo?.lastSeq ?? 0);
   const ballsRes = await api(`/api/matches/${matchId}/balls?since=0`);
   const restBalls: any[] = ballsRes.body?.balls ?? [];
@@ -217,8 +244,22 @@ async function main(): Promise<void> {
   check('ws hello frame {type:"hello", instance, matchId, seq}', Boolean(hello) && typeof hello.instance === 'string' && hello.matchId === matchId);
 
   // Wait for either replay completion (a live ball after beforeMax) or the live ticker.
-  const liveBall = await ws1.waitFor((m) => m.type === 'ball' && Number(m.seq) > beforeMax, 9000);
-  check('ws delivers a live ball within ~1 tick (<= 3 s contract + margin)', Boolean(liveBall));
+  let liveBall: any = null;
+  if (slowPace) {
+    const pumped = await pumpBall();
+    liveBall = await ws1.waitFor(
+      (m) => m.type === 'ball' && Number(m.seq) > beforeMax && (!pumped || Number(m.seq) >= Number(pumped.seq)),
+      pumped ? 6000 : simTargetMs + 5000,
+    );
+  } else {
+    liveBall = await ws1.waitFor((m) => m.type === 'ball' && Number(m.seq) > beforeMax, 9000);
+  }
+  check(
+    slowPace
+      ? 'ws delivers a live ball (slow cadence: admin-pumped ball reaches subscribers)'
+      : 'ws delivers a live ball within ~1 tick (<= 3 s contract + margin)',
+    Boolean(liveBall),
+  );
   if (liveBall) {
     check('ws ball is flat {type:"ball", seq:int, runs, score}', typeof liveBall.seq === 'number' && Number.isInteger(liveBall.seq) && typeof liveBall.runs === 'number' && Boolean(liveBall.score));
   }
@@ -234,9 +275,15 @@ async function main(): Promise<void> {
   // Reconnect with since = last seen seq: next frames must be > since and contiguous.
   const lastSeen = Math.max(...ws1.balls.map((b) => Number(b.seq)), beforeMax);
   ws1.close();
-  await sleep(2500); // let 1+ balls happen while disconnected
+  if (slowPace) {
+    // Let a real ball land while disconnected (admin-pumped on slow cadence).
+    await pumpBall();
+    await sleep(500);
+  } else {
+    await sleep(2500); // let 1+ balls happen while disconnected
+  }
   const ws2 = await openWs(`matchId=${matchId}&since=${lastSeen}`);
-  const gapBall = await ws2.waitFor((m) => m.type === 'ball', 9000);
+  const gapBall = await ws2.waitFor((m) => m.type === 'ball', slowPace ? 9000 : 9000);
   check(`ws reconnect since=${lastSeen} replays missed ball(s) first`, Boolean(gapBall) && Number(gapBall.seq) > lastSeen);
   check('ws reconnect replay has no duplicate seq', isSortedAscendingSeq(ws2.balls) && new Set(ws2.balls.map((b) => b.seq)).size === ws2.balls.length);
 
@@ -255,7 +302,7 @@ async function main(): Promise<void> {
   // checks right after the first legal ball of an over (the window then stays open for
   // several more deliveries). If a boundary still races a request, retry on a fresh window.
   const freshWindow = async (): Promise<{ innings: number; over: number } | null> => {
-    for (let i = 0; i < 250; i += 1) {
+    for (let i = 0; i < (slowPace ? 60 : 250); i += 1) {
       const res = await api('/api/matches');
       const demo = (res.body?.matches ?? []).find((m: any) => m.id === matchId);
       const win = demo?.prediction;
@@ -263,7 +310,13 @@ async function main(): Promise<void> {
       if (win?.open && win.innings !== null && win.over !== null && inOver === 1) {
         return { innings: win.innings, over: win.over };
       }
-      await sleep(120);
+      if (slowPace) {
+        // Advance the game to the next ball of an over rather than waiting ~45 s per delivery.
+        const pumped = await pumpBall();
+        await sleep(pumped ? 120 : 1000);
+      } else {
+        await sleep(120);
+      }
     }
     return null;
   };
@@ -322,18 +375,28 @@ async function main(): Promise<void> {
   const chatEmpty = await api(`/api/matches/${matchId}/chat`, { method: 'POST', token, body: { text: '   ' } });
   check('chat empty text -> 400', chatEmpty.status === 400);
 
-  // Already used 3 attempts of the 5 per 10 s (valid + abuse + empty). Send 2 accepted, then expect 429.
-  await api(`/api/matches/${matchId}/chat`, { method: 'POST', token, body: { text: 'Loud crowd tonight!' } });
-  await api(`/api/matches/${matchId}/chat`, { method: 'POST', token, body: { text: 'What a game!' } });
-  await api(`/api/matches/${matchId}/chat`, { method: 'POST', token, body: { text: 'Go Chargers!' } });
-  const limited = await api(`/api/matches/${matchId}/chat`, { method: 'POST', token, body: { text: 'One too many' } });
+  // Two attempts of the 5 per 10 s are already used (valid + blocked abuse both count; the empty
+  // body fails validation before the limiter). Fire 4 more at once: the atomic limiter admits 3
+  // and rejects the 4th (the 6th overall) with 429. Concurrent sends keep this check independent
+  // of moderation latency — with a live LLM, sequential messages are spaced seconds apart.
+  const burst = await Promise.all(
+    ['Loud crowd tonight!', 'What a game!', 'Go Chargers!', 'One too many'].map((text) =>
+      api(`/api/matches/${matchId}/chat`, { method: 'POST', token, body: { text } }),
+    ),
+  );
+  const accepted = burst.filter((r) => r.status === 201).length;
+  const limited = burst.find((r) => r.status === 429);
   check(
     '6th chat attempt within 10 s -> 429 RATE_LIMITED',
-    limited.status === 429 && limited.body?.error === 'RATE_LIMITED',
-    `status ${limited.status}`,
+    accepted === 3 && limited?.body?.error === 'RATE_LIMITED',
+    `accepted=${accepted} statuses=${burst.map((r) => r.status).join(',')}`,
   );
-  const retryAfter = limited.headers.get('retry-after');
-  check('429 includes Retry-After header + retryAfterSeconds', Boolean(retryAfter) && Number(limited.body?.retryAfterSeconds ?? limited.body?.details?.retryAfterSeconds) > 0, `retry-after=${retryAfter} body=${JSON.stringify(limited.body)}`);
+  const retryAfter = limited?.headers.get('retry-after');
+  check(
+    '429 includes Retry-After header + retryAfterSeconds',
+    Boolean(retryAfter) && Number(limited?.body?.retryAfterSeconds ?? limited?.body?.details?.retryAfterSeconds) > 0,
+    `retry-after=${retryAfter} body=${JSON.stringify(limited?.body)}`,
+  );
 
   // ── 7. Ask the match: grounded + refusal ────────────────────────────────
   console.log('\n7) Ask the match (grounded)');

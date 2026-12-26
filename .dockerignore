@@ -1,0 +1,28 @@
+# Dependencies + build output are produced inside the image
+node_modules
+.next
+dist-server
+dist
+coverage
+*.tsbuildinfo
+
+# Secrets and personal briefs must never enter the build context
+.env
+.env.*
+!.env.example
+deploy/.env
+deploy/.env.*
+context.txt
+PLAN_*.md
+
+# Local tooling / VCS / logs
+.git
+.github
+.vscode
+.idea
+*.log
+logs
+docs
+README.md
+ARCHITECTURE.md
+docker-compose.yml

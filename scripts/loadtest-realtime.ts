@@ -29,6 +29,48 @@ async function main(): Promise<void> {
   if (!match) throw new Error('No matches available');
   const startSeq = Number(match.lastSeq ?? 0);
 
+  // On the calm 45 s demo cadence a 15 s window would see zero balls, so fan-out would be
+  // unmeasured. When the server reports a slow cadence, drive real balls through the admin
+  // simulate endpoint every 2.5 s so every client still receives live deliveries.
+  let simTargetMs = 2000;
+  try {
+    const healthRes = await fetch(`${BASE}/api/health`);
+    if (healthRes.ok) {
+      const health = (await healthRes.json()) as { simTargetMs?: number };
+      if (Number.isFinite(health.simTargetMs)) simTargetMs = Number(health.simTargetMs);
+    }
+  } catch {
+    // keep default cadence
+  }
+  const slowPace = simTargetMs > 5000;
+  let adminToken: string | null = null;
+  const pumpBall = async (): Promise<void> => {
+    if (!process.env.ADMIN_EMAIL || !process.env.ADMIN_PASSWORD) return;
+    try {
+      if (!adminToken) {
+        const login = await fetch(`${BASE}/api/auth/login`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ email: process.env.ADMIN_EMAIL, password: process.env.ADMIN_PASSWORD }),
+        });
+        if (!login.ok) return;
+        const body = (await login.json()) as { token?: string; user?: { role?: string } };
+        if (body.user?.role !== 'admin' || !body.token) return;
+        adminToken = body.token;
+      }
+      await fetch(`${BASE}/api/matches/${match.id}/simulate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${adminToken}` },
+        body: JSON.stringify({ count: 1 }),
+      });
+    } catch {
+      // best effort; the result summary still reports frames received
+    }
+  };
+  if (slowPace) {
+    console.log(`[loadtest] cadence ${simTargetMs} ms/ball (slow): pumping an admin ball every 2.5 s`);
+  }
+
   console.log(
     `[loadtest] ${CLIENTS} WS clients · match ${match.id} · from seq ${startSeq} · ${DURATION_S}s · ${WS_BASE}`,
   );
@@ -114,6 +156,14 @@ async function main(): Promise<void> {
       });
     }
     setTimeout(resolve, DURATION_S * 1000);
+    if (slowPace && process.env.ADMIN_EMAIL && process.env.ADMIN_PASSWORD) {
+      // Start after the connection burst settles, then keep a steady ball every 2.5 s.
+      setTimeout(() => {
+        void pumpBall();
+        const timer = setInterval(() => void pumpBall(), 2500);
+        setTimeout(() => clearInterval(timer), DURATION_S * 1000);
+      }, 1500);
+    }
   });
 
   for (const ws of sockets) {

@@ -1,5 +1,5 @@
 // Per-ball commentary queue. Runs off the broadcast path so the live feed never waits
-// on an LLM. Concurrency is bounded; if the backlog grows or Gemini is slow, the grounded
+// on an LLM. Concurrency is bounded; if the backlog grows or the LLM is slow, the grounded
 // deterministic template is used immediately so every ball always gets a line.
 import { getBus } from '../bus';
 import { query } from '../db';
@@ -68,7 +68,7 @@ async function processJob(job: CommentaryJob): Promise<void> {
   let source: 'ai' | 'fallback' = 'fallback';
   try {
     const provider = getLlmProvider();
-    if (provider.kind === 'gemini') {
+    if (provider.kind === 'plan2api') {
       const raw = await provider.generateCommentary({ ball });
       if (typeof raw === 'string') {
         const cleaned = raw.trim();
@@ -77,7 +77,7 @@ async function processJob(job: CommentaryJob): Promise<void> {
           text = cleaned;
           source = 'ai';
         } else {
-          console.warn(`[commentary] Gemini line rejected by grounding validator for seq ${ball.seq}`);
+          console.warn(`[commentary] LLM line rejected by grounding validator for seq ${ball.seq}`);
         }
       }
     }

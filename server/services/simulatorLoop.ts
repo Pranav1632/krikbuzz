@@ -2,13 +2,14 @@
 //
 // - One worker drives the clock, elected with a short Redis lease when Redis is available
 //   (`SET NX PX 3000`, renewed every 1 s). With no Redis, only cluster worker 0 runs it.
-// - Target cadence is SIM_TARGET_MS (default 2000 ms), work-time compensated, clamped so
-//   consecutive ball commits are ALWAYS < 3 s apart (contract: >= 1 ball every 3 s).
+// - Target cadence is SIM_TARGET_MS (default 45000 ms => one 6-ball over takes ~4.5 minutes,
+//   the product pace the user asked for), work-time compensated. Set SIM_TARGET_MS=2000 for the
+//   fast demo cadence (one ball every ~2 s, as in the original brief).
 // - The loop never overlaps ticks: a tick starts only after the previous one settled.
 //   Even if the leader lease flaps, `FOR UPDATE` on match_state serializes writers and
 //   `UNIQUE (match_id, seq)` keeps the feed monotonic.
 // - On boot (or after a stall) the first ball is bowled immediately when the last ball
-//   is older than 3 s.
+//   is older than one cadence.
 import { randomUUID } from 'node:crypto';
 import { getRedis, waitForRedisReady } from '../redis';
 import { simulateNextBall } from './ballService';
@@ -19,7 +20,8 @@ const LEASE_KEY = 'krikbuzz:sim:leader';
 const LEASE_TTL_MS = 3000;
 const LEASE_RENEW_MS = 1000;
 const ERROR_BACKOFF_MS = 1000;
-const STALE_THRESHOLD_MS = 3000;
+const MAX_SIM_TARGET_MS = 60_000;
+const DEFAULT_SIM_TARGET_MS = 45_000;
 
 const RENEW_OR_ACQUIRE_LUA = `
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -66,9 +68,13 @@ function sleep(ms: number, signal?: AbortSignal): Promise<void> {
 
 export function startSimulatorLoop(options: SimulatorLoopOptions = {}): SimulatorLoopHandle {
   const matchId = options.matchId ?? DEMO_MATCH_ID;
-  const rawTarget = options.targetMs ?? Number(process.env.SIM_TARGET_MS ?? 2000);
-  // Clamp below 3 s so work time never pushes the gap past the contract.
-  const targetMs = Math.min(2400, Math.max(500, Number.isFinite(rawTarget) ? rawTarget : 2000));
+  const rawTarget = options.targetMs ?? Number(process.env.SIM_TARGET_MS ?? DEFAULT_SIM_TARGET_MS);
+  const targetMs = Math.min(
+    MAX_SIM_TARGET_MS,
+    Math.max(500, Number.isFinite(rawTarget) ? Math.round(rawTarget) : DEFAULT_SIM_TARGET_MS),
+  );
+  // On boot (or after a stall) bowl immediately when the last ball is older than one cadence.
+  const staleThresholdMs = Math.max(3000, targetMs);
   const workerId = options.workerId ?? randomUUID();
   const redis = options.forceLeader ? null : getRedis();
   const useLease = Boolean(redis) && !options.forceLeader;
@@ -140,7 +146,7 @@ export function startSimulatorLoop(options: SimulatorLoopOptions = {}): Simulato
     let firstTickImmediate = false;
     try {
       const last = await getLastBallCreatedAt(matchId);
-      firstTickImmediate = !last || Date.now() - last.getTime() >= STALE_THRESHOLD_MS;
+      firstTickImmediate = !last || Date.now() - last.getTime() >= staleThresholdMs;
     } catch (err) {
       console.error('[sim] startup freshness check failed:', err);
     }
@@ -165,7 +171,7 @@ export function startSimulatorLoop(options: SimulatorLoopOptions = {}): Simulato
           const retryAt = Math.min(tickStart + 500, Date.now() + 500);
           nextTickAt = retryAt;
         } else {
-          // Error backoff, bounded so the feed cannot stay silent for 3 s.
+          // Error backoff, bounded by the configured cadence.
           nextTickAt = Math.min(finished + ERROR_BACKOFF_MS, finished + targetMs);
         }
       }

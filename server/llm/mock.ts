@@ -1,10 +1,20 @@
-import type { CommentaryInput, LlmProvider, ModerationInput, ModerationOutput, SummaryInput, SummaryOutput } from './types';
+import type {
+  CommentaryInput,
+  LlmProvider,
+  ModerationInput,
+  ModerationOutput,
+  NewsAnalysisInput,
+  NewsAnalysisOutput,
+  SummaryInput,
+  SummaryOutput,
+} from './types';
 import { fallbackCommentary } from './validators';
 import { fallbackSummary } from './templates';
+import { fallbackNewsAnalysis } from './news';
 
 /**
  * Deterministic offline/test provider. Uses the same template fallbacks that production uses
- * whenever Gemini is slow, throttled, or fails grounding validation.
+ * whenever the LLM is slow, throttled, or fails grounding validation.
  */
 export class MockProvider implements LlmProvider {
   readonly kind = 'mock' as const;
@@ -24,5 +34,9 @@ export class MockProvider implements LlmProvider {
 
   async classifyAsk(): Promise<null> {
     return null;
+  }
+
+  async analyzeNews(input: NewsAnalysisInput): Promise<NewsAnalysisOutput | null> {
+    return fallbackNewsAnalysis(input);
   }
 }

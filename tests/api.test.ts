@@ -47,11 +47,14 @@ async function simulate(count: number, rng: () => number = RNG_SINGLE) {
 }
 
 describe('GET /api/health', () => {
-  it('returns 200 {"status":"ok"}', async () => {
+  it('returns 200 with status ok and runtime diagnostics', async () => {
     const res = await healthRoute.GET();
     expect(res.status).toBe(200);
     expect(res.headers.get('cache-control')).toBe('no-store');
-    expect(await readJson(res)).toEqual({ status: 'ok' });
+    const body = (await readJson(res)) as Record<string, unknown>;
+    expect(body.status).toBe('ok');
+    expect(body).toMatchObject({ live: false, news: false, simTargetMs: 2000 });
+    expect(typeof body.time).toBe('string');
   });
 });
 

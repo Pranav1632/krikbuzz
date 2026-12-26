@@ -1,5 +1,8 @@
 import type { InningsFacts } from '../domain/cricket';
 import type { WireBall } from '../services/ballMapper';
+import type { NewsAnalysisInput, NewsAnalysisOutput } from './news';
+
+export type { NewsAnalysisInput, NewsAnalysisOutput } from './news';
 
 export interface CommentaryInput {
   ball: WireBall;
@@ -35,7 +38,7 @@ export interface AskRouteOutput {
 }
 
 export interface LlmProvider {
-  readonly kind: 'mock' | 'gemini';
+  readonly kind: 'mock' | 'plan2api';
   /** One-line commentary candidate (validated by caller before use). */
   generateCommentary(input: CommentaryInput): Promise<string | null>;
   generateSummary(input: SummaryInput): Promise<SummaryOutput | null>;
@@ -43,4 +46,9 @@ export interface LlmProvider {
   moderateMessage(input: ModerationInput): Promise<ModerationOutput | null>;
   /** Maps free-form question to a whitelisted intent. Null => unavailable. */
   classifyAsk(input: AskRouteInput): Promise<AskRouteOutput | null>;
+  /**
+   * Summarises + categorises a scraped cricket news item. Null => unavailable, caller keeps the
+   * deterministic fallback analysis.
+   */
+  analyzeNews(input: NewsAnalysisInput): Promise<NewsAnalysisOutput | null>;
 }

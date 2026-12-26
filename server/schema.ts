@@ -127,4 +127,50 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
   auth text NOT NULL,
   created_at timestamptz NOT NULL DEFAULT now()
 );
+
+-- Real upstream cricket scores (Cricbuzz) mirrored as JSON snapshots. The poller keeps
+-- the list warm; detail snapshots are written whenever a match page is refreshed so a
+-- cold start or upstream outage can still serve the last known score.
+CREATE TABLE IF NOT EXISTS live_matches (
+  id text PRIMARY KEY,
+  source text NOT NULL DEFAULT 'cricbuzz',
+  source_id text NOT NULL,
+  state text,
+  status text,
+  payload jsonb NOT NULL,
+  detail jsonb,
+  change_seq bigint NOT NULL DEFAULT 0,
+  first_seen_at timestamptz NOT NULL DEFAULT now(),
+  updated_at timestamptz NOT NULL DEFAULT now(),
+  last_changed_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS live_matches_updated_idx ON live_matches (updated_at DESC);
+
+-- Scraped cricket news passed through the AI news desk (summary + category + tags).
+CREATE TABLE IF NOT EXISTS news_articles (
+  id text PRIMARY KEY,
+  source text NOT NULL,
+  source_label text NOT NULL,
+  title text NOT NULL,
+  url text UNIQUE NOT NULL,
+  image_url text,
+  excerpt text,
+  context text,
+  story_type text,
+  summary text,
+  category text NOT NULL DEFAULT 'Other',
+  tags jsonb NOT NULL DEFAULT '[]'::jsonb,
+  published_at timestamptz,
+  published_label text,
+  ai_status text NOT NULL DEFAULT 'pending',
+  ai_model text,
+  fetched_at timestamptz NOT NULL DEFAULT now(),
+  analyzed_at timestamptz,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS news_articles_category_idx ON news_articles (category, published_at DESC);
+CREATE INDEX IF NOT EXISTS news_articles_published_idx ON news_articles (published_at DESC NULLS LAST);
+CREATE INDEX IF NOT EXISTS news_articles_status_idx ON news_articles (ai_status, published_at DESC NULLS LAST);
 `;
