@@ -1,6 +1,6 @@
-# Architecture — Krikbuzz Live
+# Architecture - Krikbuzz
 
-This document explains how Krikbuzz Live is put together: the runtime topology, how a ball travels from simulator to every phone, the data model and its locking rules, how the AI is kept grounded, how two instances cooperate, and the trade-offs behind each choice.
+This document explains how Krikbuzz is put together as built today: the runtime topology, the real-data pipelines (Cricbuzz live scores + cricket news desk), the interactive demo match hot path, the data model and locking rules, the AI provider and grounding guardrails, the light frontend, the bonus PWA/push/voice features, deployment artifacts, scaling and trade-offs. For the product summary and roadmap see [`README.md`](./README.md).
 
 ---
 
@@ -8,17 +8,18 @@ This document explains how Krikbuzz Live is put together: the runtime topology, 
 
 | # | Requirement | Architectural consequence |
 |---|---|---|
-| M1 | Auth with fan/admin roles | Stateless JWT (HS256, 7 days) verifies on every request; role checks live on the server (`withAuth`, `withAdmin`), never in the client |
-| M2 | Live ball-by-ball, REST + **raw** WS | A custom Node HTTP server hosts Next.js **and** a `ws` server on `/ws`; an always-on simulator ticks every ~2 s for match `demo` |
+| M1 | Auth with fan/admin roles | Stateless JWT (HS256, 7 days) verified on every request; role checks on the server (`withAuth`, `withAdmin`), never trusted from the client |
+| M2 | Live ball-by-ball, REST + **raw** WS | Custom Node HTTP server hosts Next.js **and** a `ws` server on `/ws`; an always-on simulator keeps match `demo` alive (default 45 s/ball; `SIM_TARGET_MS=2000` for the strict <= 3 s cadence) |
 | M3 | Reconnect replay with no dupes/gaps | Monotonic `seq` per match; WS `since` cursor; replay-then-live buffering; DB replay; client dedupe |
 | M4 | Predictions + live leaderboard | One writer for match state, prediction window derived from that state, scoring inside the ball transaction |
 | M5 | Realtime chat + rate limit + AI moderation | Sliding-window limiter in Redis (Lua), two-layer moderation, `422` on block, `429` + `Retry-After` on limit |
-| M6 | Grounded AI that never blocks the feed | AI work runs **after** commit on async queues; deterministic templates are the fallback; every model output passes a numeric-grounding validator; Ask renders answers only from stored facts |
+| M6 | Grounded AI that never blocks the feed | AI work runs **after** commit on async queues/batches; deterministic templates are the fallback; every model output passes validators; Ask renders answers only from stored facts |
 | G1 | Scale WS across 2 instances | Redis pub/sub bus for broadcast, Redis leader lease for the single simulator writer, Redis for shared rate limiting, Node `cluster` with round-robin accept |
-| G2 | AI innings summary + 3 highlights | Summary job triggered inside the innings-ending ball transaction, stored in `innings_summaries`, broadcast as `innings_summary` |
-| – | Bonus (push, PWA offline, voice) | **Not implemented** — reserved table only |
+| G2 | AI innings summary + 3 highlights | Summary job triggered by the innings-ending ball, stored in `innings_summaries`, broadcast as `innings_summary` |
+| Bonus | Push notifications for wickets, PWA offline scorecard, voice Ask | VAPID web push (server + SW + hook + bell UI), custom service worker + localStorage snapshot restore, Web Speech API mic + read-aloud |
+| New | Real live scores + real news on a white editorial portal | Cricbuzz flight-JSON parser + polled `SingleFlightCache` + circuit breaker + Postgres snapshot; news scrape -> AI/fallback -> categories in Postgres; light Next.js pages |
 
-**Non-goals for this build:** multi-match scheduling/real external data feeds, horizontal Redis clustering, push/PWA/voice, persistent full-season archives.
+**Non-goals for this round:** betting/odds, fantasy, payments, full-season archives, multi-language UI, native apps, and interactive predictions/chat on real upstream matches (planned - see section 14).
 
 ---
 
@@ -26,30 +27,35 @@ This document explains how Krikbuzz Live is put together: the runtime topology, 
 
 ```mermaid
 flowchart LR
-  subgraph Client["Browser (mobile-first PWA-ready page)"]
+  subgraph Client["Browser (portal, demo match centre, real match page, installable PWA)"]
     UI["React 19 client components"]
     Hook["useMatchStream<br/>WS + reconnect + since cursor"]
-    SSR["SSR snapshot<br/>(app/page.tsx)"]
+    SW["Service worker<br/>shell cache + push handler"]
+    SSR["SSR pages<br/>app/page.tsx, app/match/*"]
   end
 
-  subgraph Node["Custom Node server — 1..N workers (cluster, WEB_CONCURRENCY)"]
-    Next["Next.js 16 App Router<br/>SSR + REST route handlers"]
+  subgraph Node["Custom Node server - 1..N workers (cluster, WEB_CONCURRENCY)"]
+    Next["Next.js 16 App Router<br/>SSR/RSC + REST route handlers"]
     Hub["WS Hub /ws<br/>rooms + replay buffer + dedupe"]
     Sim["Simulator loop<br/>(only Redis lease holder ticks)"]
-    Svc["Domain services<br/>ball · prediction · chat · ask<br/>commentary · summary · moderation"]
+    Live["Live poller<br/>Cricbuzz live scores"]
+    News["News poller<br/>scrape -> AI desk -> DB"]
+    Svc["Domain services<br/>ball · prediction · chat · ask · commentary<br/>summary · moderation · push · live · news"]
     Bus["EventBus<br/>Redis pub/sub or LocalBus"]
   end
 
   subgraph Ext["External services"]
-    PG[("PostgreSQL 16<br/>users · matches · match_state<br/>balls · predictions · leaderboard_totals<br/>chat_messages · summaries")]
+    PG[("PostgreSQL 16<br/>users · matches · match_state · balls<br/>predictions · leaderboard_totals · chat_messages<br/>innings_summaries · push_subscriptions<br/>live_matches · news_articles")]
     RD[("Redis 7<br/>pub/sub · rate-limit ZSET<br/>simulator lease")]
-    LLM["Gemini 4 Hydrogen<br/>(optional, via @google/genai)"]
+    Up["Cricbuzz (live scores, scorecards, news)<br/>ESPNcricinfo RSS"]
+    LLM["Plan2API gateway<br/>gemini/gemini-4-hydrogen-xhigh<br/>(optional, LLM_MODE=mock by default)"]
   end
 
   SSR -->|"direct SQL at request time"| PG
   UI --> Hook
   Hook <-->|"raw WebSocket ws://host/ws?matchId=&since="| Hub
-  UI -->|"REST: /api/auth, /predictions, /chat, /ask, /leaderboard"| Next
+  UI -->|"REST: /api/auth, /api/matches/*, /api/live/*, /api/news, /api/push/*"| Next
+  UI --> SW
   Next --> Svc
   Svc --> PG
   Svc -->|"post-commit events"| Bus
@@ -59,41 +65,48 @@ flowchart LR
   Sim <-->|"lease key"| RD
   Bus <-->|"channel krikbuzz:events"| RD
   Svc -->|"rate-limit Lua"| RD
-  Svc -.->|"async commentary / summary / moderation / ask routing"| LLM
+  Live -->|"poll every 2.5 s"| Up
+  News -->|"poll every 10 min"| Up
+  Live --> PG
+  News --> PG
+  Svc -.->|"async commentary / summary / moderation / Ask routing / news analysis"| LLM
 ```
 
 At runtime there is **one process tree**:
 
-1. `server/server.ts` boots the database schema/seed (with retries), prepares Next.js, starts the WS hub, starts the simulator, and listens on `PORT`.
-2. HTTP requests that are not `/ws` upgrades go to Next.js (SSR page + REST route handlers).
-3. `/ws` upgrades go to the WS hub in the same process — no separate WebSocket port or service.
-4. With `WEB_CONCURRENCY=2`, a cluster primary forks two identical workers; each has its own Next.js instance, WS hub and simulator loop, all coordinating through Postgres + Redis.
+1. `server/server.ts` boots the database schema + seed (with retries), prepares Next.js, starts the WS hub, the simulator loop, the Cricbuzz live poller and the news poller, then listens on `PORT`.
+2. HTTP requests that are not `/ws` upgrades go to Next.js (SSR pages + REST route handlers).
+3. `/ws` upgrades go to the WS hub in the same process - no separate WebSocket port or service.
+4. With `WEB_CONCURRENCY=2`, a cluster primary forks two identical workers; each has its own Next.js instance, WS hub, simulator loop and pollers, all coordinating through Postgres + Redis (pollers are effectively single-leader through cache/DB upserts; the simulator uses a strict Redis lease).
 
 ### Directory map
 
 | Path | Role |
 |---|---|
-| `app/page.tsx` | Server-rendered match centre; loads the match detail, recent balls/chat/summaries from Postgres (`dynamic = "force-dynamic"`) |
-| `app/api/**/route.ts` | REST handlers (`/health`, `/auth/*`, `/matches`, `/matches/:id/*`) |
-| `app/loading.tsx`, `app/error.tsx` | Route-level skeleton and error boundary |
-| `components/` | `MatchCentre` orchestrator + scoreboard, ball feed, prediction panel, leaderboard, chat, ask, summaries, header, auth modal |
-| `hooks/useMatchStream.ts` | WS lifecycle, reconnect backoff, `since` cursor, dedupe, REST resync/polling fallback, RTT ping, presence |
-| `lib/` | Shared client types, API client (`lib/api.ts`), formatting helpers |
+| `app/page.tsx` | Server-rendered portal home: live scores, news desk, demo sidebar card (loads from the same cached services as the JSON API) |
+| `app/match/demo/page.tsx` | Server-rendered demo Match Centre loader (Postgres snapshot + recent chat) |
+| `app/match/[id]/page.tsx` | Server-rendered real Cricbuzz match page (`/match/demo` redirects to the demo page) |
+| `app/api/**/route.ts` | REST handlers: health, auth, matches + simulate/predictions/chat/ask/leaderboard/summaries, live matches, news, metrics, push |
+| `app/manifest.ts`, `app/icon.svg`, `public/sw.js`, `public/icons/*` | PWA manifest, icons, service worker |
+| `components/` | Portal (`SiteHeader`, `SiteFooter`, `BrandLogo`, `SectionTitle`, `HomeLiveScores`, `HomeNews`, `DemoMatchCard`), demo Match Centre (`MatchCentre`, `Header`, `Scoreboard`, `BallFeed`, `Summaries`, `PredictionPanel`, `Leaderboard`, `ChatPanel`, `AskPanel`, `AuthModal`, `OfflineBanner`, `PwaProvider`), real match (`RealMatchClient`) |
+| `hooks/useMatchStream.ts`, `hooks/usePushNotifications.ts` | WS lifecycle/reconnect/since/dedupe/REST resync/offline snapshot; push permission + subscribe flow |
+| `lib/` | `api.ts` (client + server-safe fetchers), `format.ts`, `offline.ts`, `portal-types.ts`, `types.ts` |
 | `server/server.ts` | Custom HTTP server, upgrade routing, cluster boot, graceful shutdown |
 | `server/ws/hub.ts` | Room management, upgrade validation, replay buffer, fan-out, heartbeat, presence |
-| `server/bus.ts` | `EventBus` abstraction: `RedisBus` (pub/sub) and `LocalBus` (single process / tests) |
-| `server/domain/cricket.ts` | Pure rules engine: deliveries, extras, strike rotation, innings/cycle transitions, prediction windows, points |
-| `server/domain/simulator.ts` | Weighted outcome generator (phase-dependent) |
-| `server/domain/teams.ts` | Team names, squads, batting order, bowling attack |
-| `server/services/*` | Ball writer, match queries, predictions, chat, rate limit, moderation, commentary, summaries, Ask, simulator loop, seed, retention |
-| `server/llm/*` | `LlmProvider` interface, Gemini provider, mock provider, grounding validators, deterministic templates |
+| `server/bus.ts` | `EventBus`: `RedisBus` (pub/sub) and `LocalBus` (single process / tests) |
+| `server/domain/cricket.ts`, `simulator.ts`, `teams.ts` | Pure rules engine, weighted outcome generator, demo teams/squads |
+| `server/services/*` | Ball writer, match queries, predictions, chat, rate limit, moderation, commentary, summaries, Ask, push, simulator loop, live, news, seed, retention |
+| `server/live/cache.ts` | `SingleFlightCache` + `CircuitBreaker` + hardened `fetchText` |
+| `server/providers/cricbuzz.ts` | Cricbuzz flight-JSON decoder, live/scorecard/commentary/news parsers + fetchers, ESPN RSS parser |
+| `server/llm/*` | `LlmProvider` interface, Plan2API provider, mock provider, news analysis helpers, grounding validators, deterministic templates |
 | `server/schema.ts` | Full idempotent SQL schema |
-| `scripts/` | `migrate.ts`, `seed.ts`, `verify-live.ts` (44 contract checks), `loadtest-realtime.ts`, `build-server.mjs` |
-| `tests/` | Vitest suites: domain (24), LLM guardrails (53), HTTP API (19), WS hub (9) |
+| `deploy/` | Production compose, Caddyfile, env template, Oracle setup guide |
+| `scripts/` | `build-server.mjs`, `migrate.ts`, `seed.ts`, `verify-live.ts` (44 contract checks), `loadtest-realtime.ts`, `smoke-llm.ts`, `probe-feeds.ts` |
+| `tests/` | Vitest suites: api (19), cricbuzz (19), domain (24), live-cache (9), llm (61), news-desk (9), push (7), ws (9) = **157 tests** |
 
 ---
 
-## 3. Lifecycle of a delivery (the hot path)
+## 3. Lifecycle of a demo delivery (the hot path)
 
 ```mermaid
 sequenceDiagram
@@ -101,14 +114,14 @@ sequenceDiagram
   participant Sim as Simulator leader (or admin POST /simulate)
   participant PG as PostgreSQL
   participant Bus as EventBus (Redis)
-  participant HubA as WS Hub — instance A
-  participant HubB as WS Hub — instance B
+  participant HubA as WS Hub - instance A
+  participant HubB as WS Hub - instance B
   participant C as Fans
 
   Sim->>PG: BEGIN
   Sim->>PG: SELECT cycle, state, last_seq FROM match_state WHERE match_id=$1 FOR UPDATE
   Note over Sim: nextOutcome(state, rng) -> applyBall(state, outcome)<br/>pure rules engine: runs, extras, strike, wickets, innings/cycle flags
-  Sim->>PG: INSERT INTO balls (match_id, seq, ...) — UNIQUE(match_id, seq)
+  Sim->>PG: INSERT INTO balls (match_id, seq, ...) - UNIQUE(match_id, seq)
   alt over completed or innings ended
     Sim->>PG: SUM(runs) for the over -> UPDATE predictions SET points/status (pending only)
     Sim->>PG: UPSERT leaderboard_totals per scored fan
@@ -128,88 +141,80 @@ sequenceDiagram
     Sim->>Bus: publish prediction_result {runs, bucket, results[]}
     Sim-->>Bus: (async) leaderboard top 10
   end
-  Sim-->>Sim: (async) enqueueCommentary(ball) — never awaited by the commit/broadcast
+  Sim-->>Sim: (async) enqueueCommentary(ball) - never awaited by commit/broadcast
   Sim-->>Sim: (async) enqueueSummaryJob(facts) when innings ended
+  Sim-->>Sim: (async) wicket push notification when isWicket
   Sim-->>Sim: (async) runRetention + cycle event when cycle completed
 ```
 
 Key properties:
 
-- **One writer, one transaction per ball.** `SELECT … FOR UPDATE` on the single `match_state` row serializes the simulator leader, any admin `simulate` call, and any other writer. `seq = last_seq + 1` is decided inside the lock; `UNIQUE (match_id, seq)` makes duplicate or reordered ball rows impossible even if two writers ever raced (e.g. a transient lease split-brain).
-- **Broadcast happens only after `COMMIT`.** No client can observe an uncommitted ball, and WS order equals commit order because the publisher is the same single writer that holds the lock in sequence.
-- **Local-first fan-out.** `RedisBus.publish` dispatches to local sockets immediately, then publishes an envelope tagged with this worker's `origin`. Other workers deliver to their sockets when Redis echoes it; the publishing worker ignores its own echo. A client on the writer worker never waits on the Redis round trip.
-- **Nothing slow runs inline.** Commentary LLM calls, summary calls and retention run after the response/publish; the ball frame is sent before any AI work begins.
-- **Over scoring is inside the same transaction** as the over-ending ball, so points, totals and the ball are atomic: a client can never see the over end without the leaderboard being updated, or vice versa.
-- **Innings-end handling:** pending predictions for overs that will never be bowled (innings ended early) are marked `void`; the ended over itself is scored from its actual run total first.
+- **One writer, one transaction per ball.** `SELECT ... FOR UPDATE` on the single `match_state` row serializes the simulator leader, any admin `simulate` call, and any other writer. `seq = last_seq + 1` is decided inside the lock; `UNIQUE (match_id, seq)` makes duplicate or reordered ball rows impossible even if two writers ever raced.
+- **Broadcast happens only after `COMMIT`.** No client can observe an uncommitted ball, and WS order equals commit order.
+- **Local-first fan-out.** `RedisBus.publish` dispatches to local sockets immediately, then publishes an envelope tagged with this worker's `origin`. Other workers deliver to their sockets when Redis echoes it; the publishing worker ignores its own echo.
+- **Nothing slow runs inline.** Commentary LLM calls, summary calls, push delivery and retention run after the response/publish.
+- **Over scoring is inside the same transaction** as the over-ending ball, so points, totals and the ball are atomic.
+- **Innings-end handling:** pending predictions for overs that will never be bowled are marked `void`; the ended over itself is scored first.
 
 ### Predicted runs bucket & scoring
 
 - An over's runs = `SUM(balls.runs)` for `(match_id, cycle, innings, over)`, including wides, no-balls and byes/leg-byes.
-- Buckets: `0-5` (≤ 5), `6-10` (6–10), `11+` (≥ 11).
-- Points: exactly 10 for the exact bucket, 3 for an adjacent bucket (`0-5 ↔ 6-10`, `6-10 ↔ 11+`), 0 otherwise (`0-5` vs `11+` = 0).
+- Buckets: `0-5` (<= 5), `6-10` (6-10), `11+` (>= 11).
+- Points: exactly 10 for the exact bucket, 3 for an adjacent bucket (`0-5` <-> `6-10`, `6-10` <-> `11+`), 0 otherwise.
 - Leaderboard ordering: `points DESC, exact_hits DESC, scored_count DESC, name ASC, id ASC` with `DENSE_RANK()`.
 
 ### Prediction window rules (`predictionWindow`)
 
-The window is a pure function of the committed match state, so it is identical on every worker and for every client:
+The window is a pure function of the committed match state, identical on every worker and client:
 
 | Match state | Open window |
 |---|---|
 | No delivery bowled in the current over yet (`deliveriesInOver == 0`) | Current over (`innings`, `floor(legalBalls / 6)`) |
 | Mid-over, before the last over | Next over (`over + 1`) of the current innings |
 | Mid-over of over 19, innings 1 | Innings 2, over 0 (the chase's first over) |
-| Mid-over of over 19, innings 2 | **Closed** — until the cycle completes and a new innings 1 over 0 opens |
+| Mid-over of over 19, innings 2 | **Closed** - until the cycle completes and a new innings 1 over 0 opens |
 
-So window `N` opens mid-way through over `N-1` and **locks at the moment over N's first legal delivery is committed** by the same `FOR UPDATE` transaction that advances the state.
+Window `N` opens mid-way through over `N-1` and **locks the instant over N's first legal delivery is committed** by the same `FOR UPDATE` transaction that advances state.
 
-### How `POST /predictions` is serialized against balls
-
-`submitPrediction` opens a transaction and runs `SELECT state, cycle FROM match_state WHERE match_id = $1 FOR SHARE`:
-
-- `FOR SHARE` conflicts with the writer's `FOR UPDATE`, so a prediction either commits **before** a ball transaction or waits for it and then reads the **post-ball** state. A pick can never slip in against a stale window.
-- Multiple fans predicting concurrently hold `FOR SHARE` together (no contention among readers).
-- After the window check, `INSERT … ON CONFLICT (user_id, match_id, cycle, innings, over) DO NOTHING` enforces "one pick per fan per over"; a conflict returns `409 ALREADY_PREDICTED`, and a wrong/expired window returns `409 PREDICTION_LOCKED`.
+`POST /predictions` opens a transaction and reads `SELECT state, cycle FROM match_state WHERE match_id = $1 FOR SHARE`: it either commits before a ball transaction or waits and reads the post-ball state. Multiple fans predict concurrently together; `INSERT ... ON CONFLICT (user_id, match_id, cycle, innings, over) DO NOTHING` enforces one pick per over (`409 ALREADY_PREDICTED`), a wrong/expired window returns `409 PREDICTION_LOCKED`.
 
 ---
 
 ## 4. Realtime protocol & delivery guarantees
 
-Endpoint: `GET /ws?matchId=<id>&since=<seq>` (WebSocket upgrade handled by `server/server.ts` → `WsHub.handleUpgrade`).
+Endpoint: `GET /ws?matchId=<id>&since=<seq>` (upgrade handled by `server/server.ts` -> `WsHub.handleUpgrade`).
 
 ### Connect / replay algorithm (`server/ws/hub.ts`)
 
-1. Parse `matchId` (required) and optional `since` (non-negative integer). Invalid → complete the handshake then close with **`4400`**. Unknown match → **`4404`** (checked before the handshake completes so clients observe the close code).
-2. Join the room **synchronously** before any `await`, with `buffer = []`. Any live event arriving during the next steps is queued, not lost.
-3. Resolve the replay start: `since` if given, otherwise the current `last_seq` (live-only). Set `lastSentSeq = since`.
+1. Parse `matchId` (required) and optional `since` (non-negative integer). Invalid -> complete handshake then close **`4400`**. Unknown match -> **`4404`** (checked before the handshake completes).
+2. Join the room **synchronously** before any `await`, with `buffer = []`. Live events during replay are queued, not lost.
+3. Resolve replay start: `since` if given, otherwise the current `last_seq` (live-only). Set `lastSentSeq = since`.
 4. Send `hello {instance, matchId, seq, since}`.
-5. Load retained balls with `seq > since` in ascending order and send them. `lastSentSeq` advances to the last replayed `seq`.
-6. Switch from replay mode to live: set `lastSentSeq = max(lastSentSeq, lastReplayed)`, then flush buffered events:
-   - `ball` events with `seq <= lastSentSeq` are **dropped** (already covered by replay);
-   - remaining balls are sent in arrival order and advance `lastSentSeq`.
-7. Live events now go straight out: a ball is sent only if `seq > lastSentSeq`, so delivery is strictly increasing, without duplicates, on every connection.
-
-Why the buffer: without it, a ball committed between the replay query and the client going live would be lost (if queried before the commit) or duplicated (if queried after and also received live). Membership is registered before the query, so the only possible anomaly is duplication, which the high-water mark removes.
+5. Load retained balls with `seq > since` ascending and send them; `lastSentSeq` advances to the last replayed `seq`.
+6. Switch to live: set `lastSentSeq = max(lastSentSeq, lastReplayed)`, then flush buffered events, dropping `ball` frames with `seq <= lastSentSeq`.
+7. Live events now go straight out: a ball is sent only if `seq > lastSentSeq`.
 
 ### Failure handling
 
 | Condition | Behaviour |
 |---|---|
-| Client disconnects / reconnects | Client reconnects with `since = <highest seq received>` (backoff 0.5 s → 1 s → 2 s → 5 s); server replays the gap then goes live. The hook also resyncs via REST on reconnect, on tab focus, and polls every 4 s only while the socket is down |
-| Slow consumer | Before every send the hub checks `ws.bufferedAmount`; above **1 MB** (or > 2000 buffered events during replay) it closes with **`1013`** ("reconnect with since"). Load shedding turns into a cheap reconnect + replay instead of unbounded server memory |
-| Dead connection | Application-level `ping`/`pong` (client RTT badge) plus WS protocol ping every 30 s; clients that miss a heartbeat are terminated |
-| Replay query failure | Close `1011`; the client reconnects with the same `since` |
-| Redis unavailable | `RedisBus` logs throttled errors; local sockets on the publishing worker still get events, but cross-instance fan-out is degraded until Redis returns. Single-instance runs can use `LocalBus` |
+| Client disconnects / reconnects | Client reconnects with `since = <highest seq received>` (backoff 0.5 s -> 1 s -> 2 s -> 5 s); server replays the gap then goes live. The hook also resyncs via REST on reconnect/focus and polls while the socket is down |
+| Slow consumer | Before every send the hub checks `ws.bufferedAmount`; above **1 MB** (or > 2000 buffered events during replay) it closes with **`1013`** |
+| Dead connection | Application-level `ping`/`pong` (client RTT badge) plus WS protocol ping every 30 s |
+| Replay query failure | Close `1011`; client reconnects with the same `since` |
+| Redis unavailable | Local sockets on the publishing worker still get events; cross-instance fan-out is degraded until Redis returns |
 
-### Server → client message types
+### Server -> client message types
 
-`hello`, `ball` (flat), `commentary`, `prediction_window`, `prediction_result`, `leaderboard`, `chat`, `innings_summary`, `cycle`, `presence`, `pong`. Client → server: only `{"type":"ping","t":…}`; malformed or binary client frames are ignored.
+`hello`, `ball` (flat), `commentary`, `prediction_window`, `prediction_result`, `leaderboard`, `chat`, `innings_summary`, `cycle`, `presence`, `pong`. Client -> server: only `{"type":"ping","t":...}`.
 
-**Presence** counts are per worker instance (the hub broadcasts its own rooms every 2 s). In single-instance mode that is the whole room; with `WEB_CONCURRENCY=2` each worker reports the clients it holds.
+**Presence** counts are per worker instance (broadcast every 2 s). With `WEB_CONCURRENCY=2` each worker reports the clients it holds.
 
-### REST fallback / contract
+### REST fallback
 
-- `GET /api/matches/:id/balls?since=<seq>` returns the same flat ball objects (`WireBall`) with `seq > since` in ascending order (default `since=0`, `limit` up to 1000), independent of the WS.
-- The initial HTML is server-rendered from Postgres (match summary, recent balls, recent chat, summaries), so first paint already has live data even before the socket opens.
+`GET /api/matches/:id/balls?since=<seq>` returns the same flat ball objects (`WireBall`) with `seq > since` ascending (default `since=0`, `limit` up to 1000). Demo pages are server-rendered from Postgres (match snapshot, recent balls, chat, summaries), so first paint has live data before the socket opens.
+
+Real matches (`/match/[id]`) do **not** use `/ws` yet: `HomeLiveScores` polls `/api/live/matches` every 8 s, `RealMatchClient` polls `/api/live/matches/:id` every 10 s, `HomeNews` refreshes every 5 min - all only while the tab is visible, served from the in-memory cache.
 
 ---
 
@@ -220,7 +225,7 @@ erDiagram
   users ||--o{ predictions : places
   users ||--o{ chat_messages : sends
   users ||--o{ leaderboard_totals : accumulates
-  users ||--o{ push_subscriptions : "reserved (unused)"
+  users ||--o{ push_subscriptions : registers
   matches ||--|| match_state : "current snapshot"
   matches ||--o{ balls : "append-only feed"
   matches ||--o{ predictions : "per cycle/innings/over"
@@ -325,6 +330,7 @@ erDiagram
     jsonb facts
     text summary
     jsonb highlights "string[3]"
+    text source "ai | fallback"
     text status "pending | ready | failed"
     timestamptz created_at
     timestamptz updated_at
@@ -337,48 +343,128 @@ erDiagram
     text auth
     timestamptz created_at
   }
+  live_matches {
+    text id PK "cb-<cricbuzzId>"
+    text source "cricbuzz"
+    text source_id
+    text state
+    text status
+    jsonb payload "list-row snapshot"
+    jsonb detail "latest detail snapshot (nullable)"
+    bigint change_seq
+    timestamptz last_changed_at
+    timestamptz updated_at
+  }
+  news_articles {
+    bigserial id PK
+    text source "cricbuzz | espncricinfo"
+    text external_id "UK(source, external_id)"
+    text title
+    text excerpt
+    text summary
+    text category "7 fixed categories"
+    jsonb tags
+    text ai_status "pending | ai | fallback"
+    text url
+    text image_url
+    text context
+    text story_type
+    text published_label
+    timestamptz published_at
+    timestamptz created_at
+    timestamptz updated_at
+  }
 ```
 
 ### Design notes
 
-- **`match_state.state` (JSONB) is the single source of truth for the in-progress game:** innings, runs, wickets, legal balls, deliveries in the current over, target, first-innings snapshot, per-batter stats (runs, balls, fours, sixes, dismissal), per-bowler stats (balls, runs, wickets), current striker/non-striker/bowler, last wicket, team totals. Reading or updating the entire state is one row read/write inside a transaction.
-- **`balls` is the durable, append-only sequence:** every delivery is a row keyed by `(match_id, seq)`. It is the replay source for WS/REST, the source of truth for over-run totals at scoring time, and the join point for asynchronously generated commentary. `seq` never resets across cycles — only the `cycle` column increments.
-- **`predictions` holds a unique key `(user_id, match_id, cycle, innings, over)`** so the "one prediction per fan per over" rule is enforced by the database, not application logic alone.
-- **`leaderboard_totals`** is an incrementally maintained aggregate (upserted in the scoring transaction), so ranking never scans or re-aggregates `predictions`; `DENSE_RANK()` is computed over this compact table.
-- **`innings_summaries`** is keyed `(match_id, cycle, innings)`, written as `pending` inside the innings-ending transaction with a `facts` JSONB snapshot, then updated to `ready` (or `failed`) by the async job. A crash between commit and job leaves a `pending` row rather than losing the innings end.
-- **`moderation_events`** records who/what category/source (blocklist vs AI) was blocked — **not** the message text, so abusive content is not persisted.
-- **Retention** (`server/services/retention.ts`, run after each completed cycle): keeps the current + previous cycle of `balls`, the last 200 chat messages, and the last 3 cycles of summaries. `leaderboard_totals` is never trimmed.
+- **`match_state.state` (JSONB) is the single source of truth for the in-progress demo game:** innings, runs, wickets, legal balls, deliveries in the current over, target, first-innings snapshot, per-batter/bowler stats, striker/non-striker/bowler, last wicket. Reading or updating the whole state is one row read/write inside a transaction.
+- **`balls` is durable and append-only:** replay source for WS/REST, source of truth for over-run totals, join point for async commentary. `seq` never resets across cycles - only `cycle` increments.
+- **Retention** (`server/services/retention.ts`, after each completed cycle): keeps the current + previous cycle of `balls`, the last 200 chat messages, the last 3 cycles of summaries; `leaderboard_totals` is never trimmed.
+- **`live_matches`** mirrors the Cricbuzz list after every poller cycle and stores the latest fetched `detail` per match. It is the durable fallback when the poller/cache is cold or upstream is down.
+- **`news_articles`** is the news desk store: unique `(source, external_id)`, `ai_status` drives the analysis queue (`pending` -> `ai` | `fallback`). Rows survive restarts and are served fastest by `(category, published_at DESC)` and `(published_at DESC)` indexes.
+- **`moderation_events`** records who/what category/source was blocked - **not** the message text.
 
 ---
 
 ## 6. Domain rules (cricket engine)
 
-`server/domain/cricket.ts` is pure (no I/O) and deterministic given `(state, outcome)`, which is why it is exhaustively unit-tested (24 tests) and reused by the simulator, the admin simulate endpoint and the tests.
+`server/domain/cricket.ts` is pure and deterministic given `(state, outcome)`; it is unit-tested (24 tests) and reused by the simulator, the admin simulate endpoint and tests.
 
 - 20-over innings, 10 wickets, 6 legal balls per over.
-- **Wide / no-ball:** +1 run (no-ball with bat = 5 total: 1 extra + 4 bat), **not** a legal ball → does not advance the over count or `ball_in_over`. Wides/no-balls never take wickets in this engine.
+- **Wide / no-ball:** +1 run (no-ball with bat = 5 total: 1 extra + 4 bat), **not** a legal ball. Wides/no-balls never take wickets in this engine.
 - **Bye / leg-bye:** 1 run, legal ball, no bat run.
-- **Wickets** only on legal balls (the engine throws if a wicket is attached to a non-legal delivery; no runs are scored off a wicket); types `bowled`, `caught` (3 of 6), `lbw`, `stumped`; recorded against the bowler; next batter in from the batting order; innings ends at 10 wickets.
-- **Strike rotation:** odd runs swap striker; at over end the strike swaps again.
-- **Innings end:** 20 overs bowled, all out, or (2nd innings) target reached. Target = first-innings runs + 1.
-- **Cycles:** when innings 2 ends (chase completed, tied, or defended), `cycleCompleted` is set and a fresh state is created; `cycle` increments; `seq` continues; all predictions/windows/summaries are cycle-scoped. The match loops forever.
-- **Simulator** (`server/domain/simulator.ts`): phase-weighted outcome table — powerplay (overs 0–5), middle (6–14), death (15–19) — with realistic frequencies for dots, singles, boundaries, extras and wickets. `nextOutcome(state, rng)` takes an injectable RNG so tests are deterministic.
+- **Wickets** only on legal balls (no runs off a wicket); types `bowled`, `caught`, `lbw`, `stumped`; credited to the bowler; next batter in; innings ends at 10 wickets.
+- **Strike rotation:** odd runs swap striker; at over end strike swaps again.
+- **Innings end:** 20 overs, all out, or (2nd innings) target reached (first-innings runs + 1).
+- **Cycles:** when innings 2 ends, a fresh state is created, `cycle` increments, `seq` continues; all predictions/windows/summaries are cycle-scoped. The match loops forever.
+- **Simulator** (`server/domain/simulator.ts`): phase-weighted outcome table - powerplay (overs 0-5), middle (6-14), death (15-19); `nextOutcome(state, rng)` accepts an injectable RNG so tests are deterministic.
 
 ---
 
-## 7. Chat, rate limiting & moderation
+## 7. Real data pipelines
 
-`POST /api/matches/:id/chat` (Bearer):
+### 7.1 Live scores (`server/services/liveService.ts`, `server/providers/cricbuzz.ts`, `server/live/cache.ts`)
 
-1. **Validate & normalize** (`chatService.ts`): trim, collapse whitespace; empty or > 300 chars → `400`.
-2. **Rate limit first** (`rateLimit.ts`): key `krikbuzz:rl:chat:<matchId>:<userId>`, sliding 10 s window, **5 accepted attempts per fan per match**. Implemented as an atomic Redis Lua script over a sorted set (`ZREMRANGEBYSCORE`, `ZCARD`, `ZADD`, `PEXPIRE`); when throttled it returns the remaining wait and the API responds `429 RATE_LIMITED` with a `Retry-After` header and `retryAfterSeconds` in the body. Every attempt that reaches the check counts (allowed or later blocked by moderation), preventing a blocked-message flood from becoming a free LLM abuse channel. Falls back to an in-process window if Redis is unavailable.
-3. **Moderation** (`moderation.ts`):
-   - **Layer 1 (always, synchronous, zero cost):** normalized blocklist rules for `threat`, `sexual`, `hate`, `abuse`, `spam` (links, phone numbers, emails, DM/buy-now spam). Normalization lowercases and folds leetspeak (`1`→`i`, `0`→`o`, `3`→`e`, etc.) and collapses single-character obfuscation (`i.d.i.o.t` → `idiot`). Patterns are written so ordinary cricket banter ("terrible shot", "umpire is blind", "we are losing this", "drop the captain") passes.
-   - **Layer 2 (optional, Gemini only):** ambiguous messages go to `moderateMessage` (JSON `{blocked, category}`, 2 s timeout). Model failure or invalid output means "not blocked by AI" — layer 1 remains authoritative.
-   - A block writes a `moderation_events` audit row and returns **`422 MESSAGE_BLOCKED`** with a neutral message.
-4. **Persist & broadcast:** insert into `chat_messages`, publish `chat` on the bus (reaches every instance), respond `201 {message}`.
+```
+startLivePoller()  ── every LIVE_POLL_MS (2500 ms) ──► fetchCricbuzzLive()
+                                                          │  GET /cricket-match/live-scores
+                                                          │  decodeFlight() -> extractFlightJson() -> parseLiveMatches()
+                                                          ▼
+   SingleFlightCache<LiveMatch[]>  ◄── set / revalidate ── listBreaker (4 failures -> open 15 s)
+   (fresh 1800 ms · stale 6 h · max 8 entries)
+        │  every changed signature -> upsert live_matches (payload)
+        ▼
+   GET /api/live/matches  ──► {matches, meta: {cache, stale, stats, byGroup, ...}}
+   app/page.tsx (SSR)     ──► getLiveMatchesForPage()
 
-The UI disables the composer during the cooldown and surfaces `422`/`429` messages inline (the earlier `429` is asserted in tests and the verifier).
+getLiveMatchDetail(id)  ──► SingleFlightCache<LiveMatchDetail> (64 entries, same fresh/stale, detailBreaker)
+        │  miss: fetchCricbuzzMatch(sourceId) = scores page + scorecard page in parallel
+        │        parseMatchCentre() + parseScorecard() + mergeScorecard()
+        │        -> upsert live_matches.detail snapshot
+        ▼
+   GET /api/live/matches/:id  ──► {match, meta}
+   app/match/[id]/page.tsx (SSR) ──► getLiveMatchDetailForPage(id)
+```
+
+**Cache semantics** (`SingleFlightCache`):
+
+- `get(key, fetcher)`: fresh entry returned directly; stale entry returned **immediately** while a single background refresh runs (stale-while-revalidate); concurrent misses coalesce into one upstream call; last good value is served on error; breaker opens after 4 consecutive failures for 15 s and falls back to stale/snapshot data.
+- `meta.cache` is one of `fresh`, `stale`, `snapshot`, `miss` so the UI can show "cached score - refreshing in the background" / "showing the last saved snapshot".
+- `fetchText` uses a shared browser-like User-Agent, `accept-language: en-IN`, `AbortController` timeout (`UPSTREAM_TIMEOUT_MS`, default 8000 ms) and `cache: 'no-store'`.
+
+**Parsing contract** (covered by `tests/cricbuzz.test.ts`, 19 tests):
+
+- Cricbuzz embeds Next.js "flight" rows; `decodeFlight(html)` finds the flight payload, `extractFlightJson` walks balanced JSON objects for keys like `matchHeader`, `miniscore`, `matchScoreDetails`, `commentaryPageData`, `scoreCard`.
+- List rows are normalised to `LiveMatch`: `{id: 'cb-<id>', sourceId, seriesName, matchDesc, state, stateGroup: 'live'|'break'|'upcoming'|'completed', startDate, status, teams: {team1, team2}, scores[], venue, ...}`, sorted live -> break -> upcoming -> completed.
+- Detail adds `header` (`status`, `result`, `venue`, `toss`, `matchFormat`), `miniscore` (striker/non-striker/bowler, partnership, lastWicket, recentOvsStats, target, runsNeeded, ballsRemaining, CRR/RRR, maxOvers) and `commentary[]` (`commentary`, `over-separator`, `other`; `ballMetric`, `overSummary`, `isWicket`, `isBoundary`).
+- **First-innings safety:** Cricbuzz sends `target: null` and `remRunsToWin: 0` in the first innings; the parser only derives a target from an explicit positive `target` or a positive remainder in innings 2+, so the UI never shows a fictional chase equation in the first innings (regression test exists).
+- `maxOvers` is format-aware (T20 20, ODI 50, otherwise null); scorecard rows are sorted in batting/bowling order and striker flags are preserved; `yetToBat` lists batters without a dismissal description who have not batted.
+
+**Outage behaviour:** if upstream fails, the poller keeps the last good list (stale), then the DB snapshot (`snapshot`), then an empty list with `meta.cache='miss'`. The portal shows an empty/notice state rather than crashing. `LIVE_DISABLED=true` turns polling and upstream calls off (tests).
+
+### 7.2 News desk (`server/services/newsService.ts`, `server/llm/news.ts`, parsers in `cricbuzz.ts`)
+
+```
+startNewsPoller() ── every NEWS_POLL_MS (10 min) ──► fetchCricbuzzNews() (several Cricbuzz news pages)
+                                                     fetchEspnNews() (ESPNcricinfo RSS)
+                                                     -> parse -> upsertNewsItems() (pending)
+                                                     -> analysePendingNews(): up to NEWS_AI_PER_CYCLE (6)
+                                                          provider.analyzeNews({title, excerpt, context, storyType, source})
+                                                          -> validateNewsAnalysis()  (grounded summary <= 200 chars,
+                                                                                       valid category, 1-5 tags present in text)
+                                                          -> fallbackNewsAnalysis() on null/invalid
+                                                          -> UPDATE news_articles SET summary, category, tags, ai_status
+   GET /api/news?category=&limit=&source=   -> listNews() reading Postgres (newest first)
+   GET /api/news/categories                 -> per-category counts + total
+   GET /api/metrics                         -> news metrics (AI/fallback/pending counts, last ingest time)
+```
+
+- **Categories (fixed):** International, IPL, T20 Leagues, Women, Domestic, Analysis, Other.
+- **Fallback categorisation** uses explicit keyword rules (women/WPL -> Women; IPL -> IPL; BBL/PSL/SA20/... -> T20 Leagues; Ranji/County/... -> Domestic; international teams/tournaments -> International; opinion/feature/preview -> Analysis; else Other).
+- **Fallback summary** is a trimmed excerpt-based sentence; AI summaries must be grounded in the scraped text (numbers checked) and pass length/category/tag validation, otherwise the fallback is stored.
+- **Cold start:** the first poller cycle ingests immediately at boot; observed local snapshots: 15-33 new/seen items (Cricbuzz + ESPNcricinfo fallback), 18 articles total, categories International 11, IPL 1, T20 Leagues 1, Women 2 (with AI paused -> all `fallback`; AI enabled classifies pending rows on the next cycle).
+- **Security:** news URLs are stored/rendered as external links only; images go through `NewsImage` with offline placeholder fallback; no article HTML is injected into the page (titles/summaries are plain text).
 
 ---
 
@@ -386,168 +472,252 @@ The UI disables the composer during the cooldown and surfaces `422`/`429` messag
 
 ### Provider abstraction
 
-`server/llm/types.ts` defines `LlmProvider`:
+`server/llm/types.ts` defines `LlmProvider`; `server/llm/provider.ts` selects it from env:
 
-| Method | Used by | Gemini settings |
-|---|---|---|
-| `generateCommentary({ball})` | Commentary queue | JSON `{line}`, system prompt: one line ≤ 120 chars, use only payload facts, no invented numbers/players, no hashtags/URLs/emojis; 6 s timeout, temp 0.7, max 120 tokens |
-| `generateSummary({facts})` | Summary job (G2) | JSON `{summary, highlights[3]}`, facts-only, no markdown; 7 s timeout, temp 0.4, max 400 tokens |
-| `moderateMessage({text})` | Chat moderation layer 2 | JSON `{blocked, category}`; 2 s timeout, temp 0, max 60 tokens |
-| `classifyAsk({question, intents})` | Ask router (fallback when heuristics miss) | JSON `{intent, answerable, batter?, bowler?, over?, innings?}` into a whitelist; 2.5 s timeout, temp 0, max 120 tokens |
+- `LLM_MODE=plan2api` (or unset with a `PLAN2API_KEY` present) -> `Plan2ApiProvider`.
+- `LLM_MODE=mock`, or no key -> `MockProvider` (deterministic templates; no network).
+- **Current runtime:** `LLM_MODE=mock` (AI paused by operator on 26 Dec). Provider selection is lazy and cached per process; changing `.env` requires a restart.
 
-- **Gemini 4 Hydrogen** (`server/llm/gemini.ts`): `@google/genai`, default model `gemini-4-hydrogen`, structured JSON via `responseMimeType: 'application/json'` + `responseJsonSchema`, `thinkingConfig.thinkingLevel` from `GEMINI_THINKING_LEVEL` (default `low`), and an `AbortController` timeout on every call. Any exception, timeout or parse error returns `null` → caller falls back deterministically.
-- **Mock provider** (`server/llm/mock.ts`): used when `LLM_MODE=mock` or no `GEMINI_API_KEY`; returns deterministic templates / `null` for routing so the product behaves identically offline and in tests.
-- **Provider selection** (`provider.ts`): `gemini` only when `LLM_MODE=gemini` (or unset with a key) **and** a key exists; otherwise mock (with a one-time warning if Gemini was requested without a key).
+### Plan2API provider (`server/llm/plan2api.ts`)
 
-### Grounding guardrails — the core safety property
+- OpenAI-compatible chat completions via the official `openai` SDK: `POST {PLAN2API_BASE_URL}/chat/completions`, default base `https://api.plan2api.com/v1`, model `gemini/gemini-4-hydrogen-xhigh`.
+- **`reasoning_effort`** defaults to `low` (`PLAN2API_REASONING_EFFORT`; set empty/`off`/`default` to omit). Measured: ~42 s / ~9,500 reasoning tokens at gateway default vs ~3 s / ~220 tokens at `low`.
+- **Concurrency limiter:** `PLAN2API_MAX_CONCURRENCY` default 3 (gateway free plan allows 4; one slot kept for probes/other callers). Waiters queue with a deadline shared with the call itself - queue wait + network time is bounded by the per-feature timeout.
+- **JSON mode:** sends `response_format: {type:'json_object'}`; if the gateway rejects it with a 400 mentioning response_format/json_object, retries once without it. Output fences are stripped before `JSON.parse`. `maxRetries: 0`; any failure logs and returns `null`.
+- **Per-feature calls and deadlines:**
 
-Every AI-originated string must pass `isGroundedText(text, allowedNumbers, {maxLength, allowNewlines?})` (`server/llm/validators.ts`) before it is shown or stored:
+| Method | Used by | Output JSON | Timeout | Max tokens | Temp |
+|---|---|---|---|---|---|
+| `generateCommentary({ball})` | Commentary queue | `{line}` (<= 120 chars) | 10 s | 120 | 0.7 |
+| `generateSummary({facts})` | Summary job (G2) | `{summary, highlights[3]}` | 15 s | 400 | 0.4 |
+| `moderateMessage({text})` | Chat moderation layer 2 | `{blocked, category}` | 7 s | 60 | 0 |
+| `classifyAsk({question, intents})` | Ask router fallback | `{intent, answerable, batter?, bowler?, over?, innings?}` | 8 s | 120 | 0 |
+| `analyzeNews(input)` | News desk | `{summary, category, tags}` | 9 s | 220 | 0.2 |
 
-1. Must be a non-empty string within the length cap.
-2. Must not contain URLs, `www.`, HTML-like tags, or code fences; newlines are rejected unless explicitly allowed (Ask allows them).
-3. **Numeric grounding:** every numeric token in the output (`/\d+(?:\.\d+)?/g`) must exist in the `allowedNumbers` set derived from the *source facts* (`numberSetFromValues`). One invented score, milestone, run rate or stat → whole output rejected.
+### Grounding guardrails - the core safety property
+
+Every AI-originated string passes a validator before it is shown or stored (`server/llm/validators.ts`, `server/llm/news.ts`):
+
+1. Non-empty string within the length cap.
+2. No URLs, `www.`, HTML-like tags or code fences; newlines rejected unless explicitly allowed (Ask allows them).
+3. **Numeric grounding:** every numeric token in the output must exist in the allowed-number set derived from the source facts. One invented score, milestone, run rate or stat rejects the whole output.
+4. Feature-specific structure checks: summary needs exactly 3 highlights; news needs a valid category and tags that appear in the source text; Ask must map to a whitelisted intent.
 
 | Feature | Allowed numbers come from | On rejection / failure |
 |---|---|---|
-| Ball commentary | That ball's wire payload (runs, bat runs, extras, score, overs, seq, etc.) | Deterministic `fallbackCommentary(ball)` |
-| Innings summary | The innings `facts` object (runs, wickets, overs, run rate, top batter/bowler stats, boundaries, extras, dots, result) | Deterministic `fallbackSummary(facts)` |
-| Ask answer | Stored facts (state, player stats, summaries, leaderboard, recent balls) + derived values (overs string, run rate, balls left, runs needed, required rate, window display over) + explicit extras | Canonical refusal if ungrounded |
+| Ball commentary | That ball's wire payload | Deterministic `fallbackCommentary(ball)` |
+| Innings summary | The innings `facts` object | Deterministic `fallbackSummary(facts)` |
+| Ask answer | Stored facts + derived values (overs string, run rate, balls left, runs needed, required rate, window display over) | Canonical refusal |
+| News summary/category/tags | Scraped title/excerpt/context | `fallbackNewsAnalysis(input)` (keyword category + excerpt summary + derived tags) |
 
 ### Commentary pipeline (never blocks the feed)
 
-- After the ball is committed and broadcast, `enqueueCommentary` pushes a job into an in-process queue (max concurrency 2, max depth 20, max age 8 s).
-- If the queue is backlogged or the oldest job waited > 8 s, the template is persisted immediately and no LLM call is made for that ball.
-- When a job finishes, the line is validated, written to `balls.commentary` / `commentary_source`, and published as a `commentary` event (keyed by `seq`). Clients patch the matching ball in place; if the ball frame is still on screen before the line arrives, the line appears when the `commentary` frame lands.
-- Result: the ball feed latency is independent of AI latency and failover from AI to template is silent.
+- After commit + broadcast, `enqueueCommentary` pushes a job into an in-process queue (max concurrency 2, depth 20, max age 8 s).
+- If the queue is backlogged or the oldest job waited > 8 s, the template is persisted immediately and no LLM call is made.
+- On completion the line is validated, written to `balls.commentary` / `commentary_source`, and published as a `commentary` event keyed by `seq`; clients patch the ball in place.
 
 ### Summary pipeline (G2)
 
-- The innings-ending ball transaction inserts a `pending` `innings_summaries` row containing `InningsFacts` (innings, teams, runs, wickets, overs, run rate, target/first-innings runs, top batter, top bowler, fours, sixes, extras, dots, result text).
-- After commit, `enqueueSummaryJob` runs `processSummaryJob`: Gemini (if configured) → validate summary (≤ 380 chars) and **exactly 3 highlights** (each ≤ 160 chars) against the facts' numbers → else grounded template. Persist `ready` + publish `innings_summary` to all instances. Errors mark the row `failed` without throwing.
-- The UI lists summaries in the "Innings summaries" section; the REST endpoint `GET /api/matches/:id/summaries` exposes the same data.
+- The innings-ending transaction inserts a `pending` `innings_summaries` row with `InningsFacts` (teams, runs, wickets, overs, run rate, target, top batter/bowler, boundaries, extras, dots, result).
+- After commit, `processSummaryJob` calls the provider -> validates summary + exactly 3 highlights -> else grounded template -> `ready` + publishes `innings_summary`. Errors mark the row `failed`.
+- UI: "Innings summaries" section in the demo Match Centre + `GET /api/matches/:id/summaries`.
 
 ### Ask the match pipeline
 
-1. Load facts for the match (current state, last 4 summaries, top 5 leaderboard, last 8 balls). Unknown match → 404.
-2. **Deterministic fast path** (`detectDeterministicRoute`): explicit unsupported topics (predictions of future outcomes, other matches, real-world trivia…) → canonical refusal; otherwise keyword patterns for each whitelisted intent and known player names → route.
-3. If no deterministic route and Gemini is active: `classifyAsk` may map the question to one whitelisted intent (anything `unsupported`, `answerable: false` or outside the whitelist → refusal).
-4. `render(route, facts)` builds the answer text from stored facts only.
-5. `finalize`: the numeric grounding gate described above; failure → canonical refusal.
-6. Canonical refusal text: _"I can only answer from the stored data for this match — the live score, player stats, overs, predictions and results. I can't answer that."_
+1. Load facts (current state, last 4 summaries, top 5 leaderboard, last 8 balls). Unknown match -> 404.
+2. Deterministic fast path: explicit unsupported topics -> canonical refusal; otherwise keyword patterns + known player names -> whitelisted intent.
+3. If no deterministic route and an AI provider is active: `classifyAsk` may map to a whitelisted intent (`unsupported` / `answerable:false` / unknown -> refusal).
+4. `render(route, facts)` composes the answer from stored facts only.
+5. Numeric grounding gate; failure -> canonical refusal: _"I can only answer from the stored data for this match - the live score, player stats, overs, predictions and results. I can't answer that."_
 
-Because the LLM never writes Ask answers in this design (it can only choose a whitelisted fact-rendering function), the worst case for an adversarial Gemini classification is a wrong-but-grounded fact or a refusal — never a fabricated stat.
+Because the model never writes Ask answers, a wrong classification yields a grounded-but-imprecise fact or a refusal - never a fabricated stat.
 
 ---
 
-## 9. Simulator loop & single-leader election
+## 9. Chat, rate limiting & moderation
+
+`POST /api/matches/:id/chat` (Bearer):
+
+1. **Validate & normalise** (`chatService.ts`): trim, collapse whitespace; empty or > 300 chars -> `400`.
+2. **Rate limit first** (`rateLimit.ts`): key `krikbuzz:rl:chat:<matchId>:<userId>`, sliding 10 s window, **5 accepted attempts per fan per match**. Atomic Redis Lua over a sorted set; throttled -> `429 RATE_LIMITED` with `Retry-After` + `retryAfterSeconds`. Every attempt reaching the check counts (prevents blocked-message floods becoming free LLM abuse). In-process fallback when Redis is unavailable.
+3. **Moderation** (`moderation.ts`):
+   - Layer 1 (always, synchronous): normalised blocklist rules for threat, sexual, hate, abuse, spam (links, phone numbers, emails, DM/buy-now). Folds leetspeak and collapses single-character obfuscation; ordinary cricket banter passes.
+   - Layer 2 (optional, only when an AI provider is active): ambiguous messages -> `moderateMessage` (7 s timeout). Model failure means "not blocked by AI"; layer 1 stays authoritative.
+   - A block writes a `moderation_events` audit row (no message text) and returns `422 MESSAGE_BLOCKED`.
+4. **Persist & broadcast:** insert into `chat_messages`, publish `chat`, respond `201 {message}`.
+
+---
+
+## 10. Simulator loop & single-leader election
 
 `server/services/simulatorLoop.ts` keeps match `demo` alive forever, also with multiple workers:
 
-- **Leader lease (Redis):** `krikbuzz:sim:leader` holds a random loop id with a 3 s TTL, renewed every 1 s by a Lua script that renews if still the owner or atomically acquires with `SET NX PX`. Only the lease holder ticks. Workers wait up to 1.5 s for Redis at boot; if Redis is reconnecting they keep their last known leadership state (using the `FOR UPDATE` + `UNIQUE(seq)` safety net) rather than all workers claiming the loop.
+- **Leader lease (Redis):** `krikbuzz:sim:leader` holds a random loop id with 3 s TTL, renewed every 1 s by a Lua script (renew if owner, else atomic `SET NX PX`). Only the lease holder ticks. Workers wait up to 1.5 s for Redis at boot; if Redis is reconnecting they keep their last known leadership state (using the `FOR UPDATE` + `UNIQUE(seq)` safety net).
 - **No Redis:** only cluster worker 0 runs the loop (`KB_WORKER_INDEX`), or the sole process in single mode.
-- **Cadence:** target `SIM_TARGET_MS` (default 2000 ms), compensated for tick work time (measure processing time and reduce the next delay), clamped to [500, 2300] ms so **consecutive balls are always < 3 s apart**, satisfying "≥ 1 ball every 3 s". Ticks never overlap (the next timer is set after the previous tick settles).
-- **Boot/stall catch-up:** if the newest ball is older than 3 s at startup or after an error stall, a ball is bowled immediately.
+- **Cadence:** target `SIM_TARGET_MS`, default **45,000 ms** (calm product pace - 6-ball over takes ~4.5 minutes), clamped to [500, 60,000] ms. The timer is compensated for tick work time and ticks never overlap.
+  - **Contract note:** the brief asks for at least one ball every <= 3 s. Set `SIM_TARGET_MS=2000` to restore that cadence (single env knob, no code change); tests run with `SIM_TARGET_MS=2000`. `GET /api/health` reports `simTargetMs`; `verify:live` and `loadtest` detect slow cadence and drive real balls through the admin-only `POST /api/matches/demo/simulate` endpoint so realtime checks stay fast.
+- **Boot/stall catch-up:** if the newest ball is older than the target at startup or after an error stall, a ball is bowled immediately.
 - **Errors** back off 1 s and retry; the loop never terminates.
 
 ---
 
-## 10. Multi-instance scaling (G1) & the road to 100k fans
+## 11. Frontend architecture (light editorial design)
 
-### What is implemented and verified
+### Theme
 
-```
-                 ┌─────────────────────────┐
-   clients ─────▶│ cluster primary (SCHED_RR)│  round-robin accept on every OS
-                 └───────┬─────────┬───────┘
-                ┌────────▼───┐ ┌───▼────────┐
-                │ worker #0  │ │ worker #1  │   each: Next.js + WS hub + simulator loop
-                │  WS hub    │ │  WS hub    │
-                └──┬──────┬──┘ └──┬──────┬──┘
-                   │      │       │      │
-        publish ───┘      └─ Redis pub/sub ─┘───▶ delivers to every worker's room
-        (one writer)         krikbuzz:events
-                   │                    │
-                   ▼                    ▼
-             PostgreSQL           Redis lease / rate limits
-```
+- Tailwind v4 CSS-first theme in `app/globals.css`: `--color-ink #0f172a`, `--color-paper #f6f7f9`, `--color-line #e2e8f0`, `--color-brand #d81f26`, `--color-brand-dark #b3141b`, `--color-brand-soft #fef2f2` -> utilities `text-ink`, `bg-paper`, `border-line`, `bg-brand`, `bg-brand-dark`, `bg-brand-soft`.
+- Cards: `rounded-lg border border-line bg-white shadow-sm`; primary buttons `bg-brand text-white hover:bg-brand-dark`; no gradients, glows or dark glass. Custom keyframes kept: `kb-ball-in`, `kb-toast-in`, `kb-pulse`, `kb-scroll`; `prefers-reduced-motion` respected.
+- `app/layout.tsx`: light metadata (`Krikbuzz — Live Cricket Scores, News & Match Centre`), white theme color, `colorScheme: 'light'`, PWA provider + service worker registration.
+- `app/icon.svg` + `public/icons/*`: red rounded-square K mark on white.
 
-- **Event bus:** `RedisBus` publishes each event once to `krikbuzz:events`; every worker's hub fans it out to its own local sockets. `publish` dispatches locally first so the committing worker's clients skip the Redis hop.
-- **Single simulator writer:** the Redis lease elects one ticker cluster-wide; `FOR UPDATE` on `match_state` serializes it against admin `simulate` calls on any worker; `seq` stays strictly increasing.
-- **Shared rate limit:** chat counters live in Redis, so the 5-per-10 s limit holds across workers.
-- **Round-robin accept:** with `WEB_CONCURRENCY>1`, the primary sets `cluster.schedulingPolicy = SCHED_RR` before forking so connections distribute evenly on Windows too (Windows otherwise defaults to `SCHED_NONE`, which can pile all sockets onto one worker). The primary restarts exited workers.
-- **Verified locally** (see README): 12 WS clients split 6/6 across both workers, all receiving the same 4 balls; `verify:live` 44/44 against the 2-worker cluster; 50-client load test 350/350 deliveries, 0 dupes/gaps.
+### Routes
 
-### What changes at 100k concurrent fans (honest capacity plan)
+| Route | Rendering | Data | Interactivity |
+|---|---|---|---|
+| `/` | Server component, `force-dynamic`, Node runtime | `getLiveMatchesForPage()`, `listNews({limit:18})`, `listNewsCategories()`, demo `MatchSummary` - all in parallel with per-source try/catch | `HomeLiveScores` (tabs, 8 s poll), `HomeNews` (category tabs via API, 5 min poll), `DemoMatchCard` (7 s poll) |
+| `/match/demo` | Server component, `force-dynamic` | Postgres snapshot via `listMatchSummaries`, `getMatchDetail`, `getRecentChat` | Full WS Match Centre (`MatchCentre` + hooks + panels) |
+| `/match/[id]` | Server component, `force-dynamic`; `demo` -> redirect `/match/demo` | `getLiveMatchDetailForPage(id)` (cache/snapshot) | `RealMatchClient` (10 s poll, scorecard/commentary tabs, refresh, cached notices) |
 
-The current design already avoids the classic bottlenecks: there are **no per-client DB reads** on the live path, no per-event DB writes beyond the single ball transaction, no per-ball aggregation queries (totals are maintained incrementally), and backpressure is bounded (`bufferedAmount` → `1013` → reconnect + replay). To get from local verification to 100k concurrent sockets:
+### Portal home layout
 
-1. **Hub tier:** ~10k–50k mostly-idle sockets per Node process is realistic, so 100k fans need roughly 2–10 WS-capable nodes (or fewer, larger nodes) behind a TCP/WS-aware load balancer. No sticky sessions are required: any worker can serve any socket because all state is in Postgres/Redis and replay works from any worker.
-2. **Pub/sub fan-out cost:** one global channel means every worker receives every match's events. That is trivial for one match; with many concurrent matches, switch to per-match channels (`krikbuzz:ev:<matchId>`) and have a hub subscribe only to rooms it actually hosts (ref-counted subscribe/unsubscribe).
-3. **Redis:** events are tiny and infrequent (one every ~2 s per match), so a single Redis handles this easily; rate-limit Lua and the lease are the only writes. For much higher chat volume, move rate-limit keys to Redis Cluster / a sharded limiter.
-4. **Presence:** currently per-worker counts. For a global count, publish deltas to a Redis hash (or HyperLogLog) and fan out aggregated counts, or drop the global total and show "watching now" per shard.
-5. **Postgres:** matches the write rate of one row update + one insert every ~2 s per live match; read replicas or a cache for `/api/matches/:id` and leaderboard snapshots would handle huge REST read fan-out. The top-10 leaderboard is already computed once per scoring event and broadcast, rather than queried per client.
-6. **Socket efficiency:** permessage-deflate is disabled (CPU), JSON is serialized once per event per worker, and the hub only stringifies each event once per room. If socket write throughput becomes the limit, the next step is a native WebSocket server (e.g. uWebSockets.js) behind the same protocol, not a protocol change.
-7. **AI cost/latency at scale:** commentary and summaries are per-ball/per-innings, not per-fan, and already off the broadcast path; add a small worker-level queue/rate budget if Gemini quotas matter, and cache the template path as the worst case.
+- Sticky white `SiteHeader` (brand mark, Live Scores / News / Match Centre links, primary CTA).
+- Slim "Live desk" masthead strip with counts (matches in play, stories on the desk) and anchor links.
+- Two-column grid on `lg` (`minmax(0,1fr) 340px`): main column has `HomeLiveScores` (`#live-scores`) then `HomeNews` (`#news`); sidebar has `DemoMatchCard` + "Inside the Match Centre" feature list. Mobile stacks in the same order.
+- `HomeLiveScores`: state tabs All / Live / Upcoming / Completed, rows show team tones, per-innings scores, status/result line, venue/start time (IST via `formatStartIst`), live pulse pill; every row links to `/match/{id}`.
+- `HomeNews`: lead story (large image, category badge, 2-line summary, relative time) + list of stories with thumbnail fallback, category chips, "updated X ago" and "AI/fallback" source footnote; refreshes from `/api/news?category=...` + `/api/news/categories`.
+- Server passes `fetchedAtIso` into `HomeNews` so relative "updated" text is deterministic on first paint (no hydration mismatch); `TimeAgo` renders client-only.
+
+### Match Centre (demo) panels
+
+`MatchCentre` orchestrates `useMatchStream` + auth + toasts; panels: `Header` (connection pill, viewers, RTT, push bell, install button, admin Simulate, sign in/out), `Scoreboard`, `BallFeed` (newest first, highlight styles for fours/sixes/wickets, empty-state copy mentioning ~45 s cadence), `Summaries`, `PredictionPanel` (three buckets with `bucketMeta` idle/selected styles, countdown/lock state, points), `Leaderboard`, `ChatPanel` (moderation/rate-limit/offline states), `AskPanel` (grounded question buttons, free-text input, mic, read-aloud), `AuthModal`, `OfflineBanner`, plus `BootError` / offline snapshot boot states.
+
+### Accessibility & QA hooks
+
+All interactive controls keep visible focus rings, `aria-label`s and stable ids (`#predict`, `#chat-input`, `#ask-input`, `#auth-email`, `#auth-password`; landmarks "Live scoreboard", "Live ball-by-ball feed", "Innings summaries", "Predict the next over", "Fan leaderboard", "Live fan chat", "Ask the match"; buttons "Install Krikbuzz as an app", "Enable wicket alerts", "Refresh live scores", "Refresh news", "News categories", "Filter matches", etc.). Browser QA checks zero horizontal overflow at 390x844 and 1440x900.
 
 ---
 
-## 11. Security model
+## 12. Bonus features
+
+### 12.1 PWA & offline scorecard
+
+- `app/manifest.ts` -> `/manifest.webmanifest` (name, short_name, standalone, white theme, icons 192/512/maskable). `PwaProvider` registers `/sw.js` and exposes install prompt state; header shows an install button when available.
+- `public/sw.js` (`krikbuzz-v2`):
+  - Navigations: network-first, cache the last successful HTML per URL in `krikbuzz-v2-pages`, fall back to cached page then `/` then a light offline HTML page.
+  - Static assets (`/_next/static/`, `/icons/`, manifest, icon): cache-first + background refresh.
+  - `/api/*` and `/ws` are never cached. `/sw.js` served no-store by Caddy.
+  - `push` + `notificationclick` handlers (focus/open payload URL).
+- `lib/offline.ts` + `useMatchStream`: debounced mirror of `{match, balls, chat, summaries}` to `localStorage` (`krikbuzz.snapshot.v1.<matchId>`), plus a cached leaderboard. When `navigator.onLine === false` at load, the snapshot is restored, `OfflineBanner` explains the saved state, and writing actions (Ask, predict, chat) are disabled/read-only. Back online -> WS reconnect with `since=lastSeq` and REST resync.
+- QA (headless): SW ready + controlling, cache contents verified, offline reload renders scorecard + banner, offline notes in chat/prediction/leaderboard, back-online returns to live.
+
+### 12.2 Wicket push notifications
+
+- `web-push` + VAPID keys (`VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT`; generate with `npx web-push generate-vapid-keys`). Disabled gracefully when keys are absent (`/api/push/public-key` -> `{enabled:false}`).
+- Routes: `GET /api/push/public-key`, `POST /api/push/subscribe` (Bearer, stores `{endpoint, p256dh, auth}` per user), `POST /api/push/unsubscribe`.
+- `pushService.ts`: on each wicket ball, sends `{title, body, url, tag, seq, matchId}` to subscribers of that match; removes expired endpoints (404/410) from the table. Unit-tested in `tests/push.test.ts` (7 tests).
+- Client: `usePushNotifications` handles permission + `pushManager.subscribe` + POST; header bell states ("Enable wicket alerts" / "Wicket alerts on — click to turn off"); signed-out click opens the auth modal first; unsupported/private-window errors surface as friendly toasts.
+
+### 12.3 Voice Ask
+
+- `AskPanel` integrates the Web Speech API: mic button toggles `SpeechRecognition` (interim results fill the input, final result submits the question), per-answer "Read this answer aloud" and a global "Read answers aloud" toggle backed by `speechSynthesis` (cancelled on unmount / new answer).
+- Missing browser support or denied mic permission shows an inline `role="alert"` message; controls are disabled offline with explanatory copy.
+
+---
+
+## 13. Multi-instance scaling (G1), deployment & security
+
+### 13.1 Two-instance cluster
+
+- `WEB_CONCURRENCY=2`: cluster primary sets `cluster.schedulingPolicy = SCHED_RR` and forks two workers; each has Next.js + WS hub + simulator loop + pollers.
+- **Event bus:** `RedisBus` publishes each event once to `krikbuzz:events`; every worker fans it out locally; publisher dispatches locally first. `LocalBus` when Redis is not configured.
+- **Single simulator writer:** Redis lease + `FOR UPDATE` + `UNIQUE(seq)`.
+- **Shared rate limit:** chat counters in Redis.
+- **Live/news pollers in each worker:** Cricbuzz fetches are small and coalesced by single-flight caches; DB writes are idempotent upserts guarded by `change_seq`/signature checks. For very large deployments these move behind the leader lease or a separate worker (see roadmap).
+- Verified earlier on 2 workers: 12 WS clients split 6/6, all received the same 4 balls; `verify:live` 44/44. Latest single-instance numbers are in `docs/TEST_RESULTS.md`.
+
+### 13.2 Production deployment artifacts
+
+| File | Role |
+|---|---|
+| `Dockerfile` | Multi-stage Node 22 image: `npm ci` -> `npm run build` -> prune dev -> non-root `nextjs` user -> runs `dist-server/server.mjs`; healthcheck hits `/api/health` |
+| `deploy/docker-compose.prod.yml` | Caddy (80/443, automatic HTTPS) + app (built image, `WEB_CONCURRENCY=2`, private Redis) ; Postgres external (Supabase pooled URL) |
+| `deploy/Caddyfile` | `reverse_proxy app:3000` (WebSocket upgrade forwarded), HSTS + security headers, `/sw.js` no-store |
+| `deploy/env.production.example` | Production env template with placeholders (JWT_SECRET, admin creds, Supabase URL, Plan2API key, VAPID keys, SIM_TARGET_MS, PUBLIC_URL, DOMAIN/ACME_EMAIL) |
+| `deploy/oracle-setup.md` | Step-by-step Oracle Cloud Always Free ARM VM + Supabase + DNS + compose runbook |
+| `.github/workflows/ci.yml` | CI on push/PR: Postgres 16 service on 5433, `npm ci`, typecheck, `npm test` (mock LLM), `npm run build` |
+
+### 13.3 Security model
 
 | Concern | Control |
 |---|---|
-| Password storage | `bcryptjs`, cost 10; passwords never returned or logged |
-| Sessions | JWT HS256 (`jose`), 7-day expiry, secret ≥ 32 chars from `JWT_SECRET`; signature + algorithm + expiry verified on every protected request |
-| Role enforcement | `withAuth` / `withAdmin` wrappers on route handlers; fan tokens receive `403 FORBIDDEN` on `simulate`; signup always creates `fan` |
-| Input validation | Zod schemas + manual checks for `since`/`limit`; bounded lengths (chat ≤ 300, question ≤ 300, WS payload ≤ 16 KB) |
-| SQL injection | Parameterized queries everywhere (no string interpolation of user input) |
+| Password storage | `bcryptjs` cost 10; never returned or logged |
+| Sessions | JWT HS256 (`jose`), 7-day expiry, secret >= 32 chars from `JWT_SECRET` |
+| Role enforcement | `withAuth` / `withAdmin` wrappers; fan tokens get `403 FORBIDDEN` on `simulate`; signup always creates `fan` |
+| Input validation | Zod schemas + manual checks for `since`/`limit`; bounded lengths (chat <= 300, question <= 300, WS payload capped) |
+| SQL injection | Parameterised queries everywhere |
 | Abuse / spam | Redis sliding-window chat limit, blocklist + optional AI moderation, `Retry-After` on 429 |
-| WS abuse | `since` integer validation, room membership only for existing matches, 1 MB buffered-amount cap → `1013`, 30 s heartbeat, malformed frames ignored |
-| Secrets | `.env` is git-ignored; only `.env.example` is committed; no API keys in client bundles (all AI calls are server-side) |
-| PII in moderation | Blocked message text is not stored; only category/source audit metadata |
-| Headers / transport | Behind a TLS-terminating reverse proxy in production (HTTPS + WSS on the same origin) |
+| WS abuse | `since` validation, rooms only for existing matches, 1 MB buffered cap -> `1013`, 30 s heartbeat, malformed frames ignored |
+| Upstream scraping | User-Agent + timeouts + circuit breaker; scraped text/HTML never injected as HTML; news links open externally with `rel="noopener noreferrer"`; images rendered via `<img>` with fixed alt/fallback |
+| Secrets | `.env` git-ignored; only `.env.example` and `deploy/env.production.example` (placeholders) tracked; API keys and VAPID private key are server-side only |
+| PII in moderation | Blocked text is not stored; only category/source audit metadata |
+| Headers / transport | Caddy: HSTS, `X-Content-Type-Options`, `Referrer-Policy`, `X-Frame-Options: DENY`; HTTPS + WSS same origin |
 
-Known gaps for a public internet launch: no CSRF concern (Bearer tokens in `localStorage`, not cookies), no IP-level rate limiting, no refresh-token rotation, no bot protection on signup/login — acceptable for this MVP scope and easy to add at the proxy/edge.
+Known gaps for a public launch: no IP-level edge rate limiting, no refresh-token rotation, no bot protection on auth, no CSRF concern (Bearer tokens in `localStorage`, not cookies), Ask has no per-user rate limit yet.
 
 ---
 
-## 12. Trade-offs & decisions
+## 14. Trade-offs, failure modes & roadmap
+
+### 14.1 Key decisions
 
 | Decision | Alternative considered | Why this choice |
 |---|---|---|
-| **Custom Node server + raw `ws`** instead of Next.js-only / serverless | Pusher/Ably/Socket.IO; Vercel serverless + hosted realtime | The brief requires a raw WS endpoint at `/ws` plus an always-on simulator, which serverless functions cannot provide. A single Node process serving Next + `ws` on one port is simple, same-origin (no CORS/WSS mixed content), and deployable on any VPS/PaaS that runs a long-lived process |
-| **PostgreSQL for everything** (state + feed + leaderboard + chat + summaries) | Redis Streams for the feed; MongoDB; separate time-series DB | One transactional store gives atomic ball + prediction scoring + leaderboard updates with straightforward constraints (`UNIQUE(match_id, seq)`, `UNIQUE(user_id, match_id, cycle, innings, over)`). The hot path is tiny (2 s per ball) so Postgres is not the bottleneck |
-| **`match_state` row lock (`FOR UPDATE`) as the single writer** | Application mutex / Redis lock / optimistic concurrency with version check | A DB row lock is correct across processes by construction, survives restarts, and needs no extra infrastructure. Optimistic retries add complexity for a single-row hot path with a 2 s cadence |
-| **`FOR SHARE` for prediction submissions** | Check-then-insert without lock; advisory locks | Shares the same lock as the writer: readers don't block each other but cannot observe a pre-ball window while a ball commit is in flight, eliminating the "predicted after the over started" race cleanly |
-| **Monotonic `seq` + `since` replay + buffer-before-live** | Timestamp cursors; pub/sub-only fire-and-forget; sequence numbers per over | Timestamps are ambiguous and clock-dependent; `seq` is a durable total order. The join-room-first + high-water-mark algorithm makes "no duplicates, no gaps" provable even under concurrent commit/replay |
-| **Redis pub/sub for multi-instance fan-out** with graceful `LocalBus` fallback | Postgres `LISTEN/NOTIFY`; Redis Streams | Pub/sub is a good fit for ephemeral realtime events (fire-and-forget to all instances) and keeps Postgres free for durable writes; `LocalBus` keeps tests and single-process dev zero-dependency. Missed pub/sub messages are recovered by WS replay from Postgres, so at-most-once bus delivery is fine |
-| **Redis lease for the simulator** + DB lock safety net | Run the simulator in a single dedicated process; leader election via advisory lock | Keeps deployment as one process type; lease prevents duplicate ticks while `FOR UPDATE`/`UNIQUE` guarantee correctness if the lease ever splits |
-| **Grounding by numeric-whitelist validation + template fallbacks** | Trust the model with a strong prompt; post-hoc human review; RAG with citations | A deterministic check ("every number must exist in the input facts") is cheap, testable, and blocks the highest-risk hallucination class (invented stats) at zero latency cost. Templates guarantee the product never depends on AI availability |
-| **LLM only classifies Ask; answers are rendered from facts** | Let the LLM write free-form answers over facts | The intent whitelist + fact renderer + final numeric gate makes fabricated answers structurally impossible; deterministic fast path answers common questions in < 50 ms without network calls |
-| **Moderation: blocklist first, AI second** | AI-only moderation; blocklist-only | The blocklist is instant, free, deterministic, unit-tested and handles obvious abuse; AI catches paraphrased abuse that slips past it. Banter-safe patterns avoid over-blocking cricket frustration |
-| **In-memory commentary queue (concurrency 2, depth 20, stale 8 s)** | Synchronous LLM call before broadcast; durable job queue | Synchronous calls would couple feed latency to the LLM. A bounded in-process queue with template-on-backlog keeps every ball commented and the feed fast under normal operation. Downside: if the process dies while a job is queued, that ball's line is not generated (the ball itself is safely committed with `commentary = NULL`); a startup sweep could backfill templates but is not implemented |
-| **Async summary job with a `pending` DB row** | Generate summary inside the ball transaction | Keeps the ball transaction short while making the innings-end event durable; a failed job is visible as `failed` rather than silent |
-| **Retention (2 ball cycles, 200 chat, 3 summary cycles)** | Unbounded history | Keeps the database tiny on free tiers while preserving everything the live product and leaderboard need; leaderboard totals are never trimmed |
-| **SSR initial snapshot + WS live + REST fallback** | Pure client-side fetching | First paint contains live data (good on slow mobile networks); WS gives realtime; REST resync/polling covers proxies that block WS |
-| **JWT in `localStorage`** | httpOnly cookies | Simplest cross-origin-friendly Bearer flow matching the brief's `{token, user}` contract; trade-off is XSS exposure, mitigated by React escaping and no `dangerouslySetInnerHTML` |
+| Custom Node server + raw `ws` on the same port as Next | Hosted realtime (Pusher/Ably/Socket.IO); serverless | The brief requires a raw WS endpoint at `/ws` plus an always-on simulator, which serverless cannot provide. One process is same-origin, no CORS/mixed content, deployable on any VPS |
+| PostgreSQL for the demo hot path (state + feed + leaderboard + chat + summaries) | Redis Streams / MongoDB / separate TS store | Atomic ball + prediction scoring + leaderboard updates with simple constraints; the hot path is tiny |
+| Cricbuzz flight-JSON scraping through a single-flight cache rather than a paid API | Official API feeds, third-party aggregators | No API keys or cost; cache + stale-while-revalidate + snapshot means upstream slowness never reaches the UI; parsers are fixture-tested. Trade-off: markup changes can break parsing until fixtures are refreshed |
+| News served from Postgres after background analysis | Analyse on request | Fast page/API response even when the LLM is slow; failures simply store fallback analysis and the feed stays populated |
+| Suspending AI to `LLM_MODE=mock` | Removing AI code | Paused per operator request (key hygiene/cost); identical API contracts and grounded fallbacks keep every feature working, and re-enabling is one env change |
+| Plan2API `reasoning_effort=low` + concurrency 3 + JSON mode | Gateway default effort; unlimited concurrency | Low keeps calls in the 3-8 s budget (vs ~42 s at default); concurrency 3 avoids the gateway's 4-request 429 limit; JSON mode gives deterministic parsing with a fallback retry |
+| Grounding by numeric whitelist + template fallbacks | Trust the prompt; human review | Cheap, testable, blocks invented stats; the demo never depends on AI availability |
+| 45 s/ball demo cadence by default | Strict 2 s ticker | Calm, readable product pace (over prediction is playable); `SIM_TARGET_MS=2000` restores the contract cadence; the health endpoint advertises the value so tooling adapts |
+| Light editorial redesign with Tailwind utilities only | Keep dark glass theme | Matches a real cricket portal (Cricbuzz-style), better readability/contrast for long tables and news, less "AI slop" |
+| Raw `<img>` for news thumbnails | `next/image` remote loader | Unknown external hosts (Cricbuzz/ESPN CDNs) - plain `<img>` with `loading="lazy"`, `referrerPolicy="no-referrer"` avoids allow-listing every CDN and keeps builds offline-safe |
+| Polling real match detail every 10 s | Push real matches over `/ws` now | Ships the real portal faster; WS fanning out real matches needs an upstream diffing layer and is the next product step (see 14.3) |
 
----
-
-## 13. Failure modes & resilience summary
+### 14.2 Failure modes & resilience
 
 | Failure | Effect | Recovery |
 |---|---|---|
-| Postgres briefly unavailable at boot | Server retries schema/seed 20× at 1 s intervals | Boot succeeds once Postgres is up; otherwise exits non-zero |
-| Redis not configured (`REDIS_URL` empty) | `LocalBus`, in-process chat rate limits, single/worker-0 simulator | Full functionality inside one process (tests/dev). Not intended for multi-instance |
-| Redis configured but unreachable | Each worker keeps serving Next.js + local WS sockets; chat rate limiting falls back to in-process memory (per worker); the simulator waits for Redis because no worker holds the lease (if a worker already held it, it keeps its last-known role) | Everything resumes automatically when Redis returns; until then no balls are committed, and clients replay the gap via `since` after recovery. `FOR UPDATE` + `UNIQUE(seq)` keep the feed correct through any lease flap |
-| Worker crash | Cluster primary respawns it after 500 ms | Clients reconnect to a healthy worker with their `since` cursor and replay the gap |
-| Slow/stalled client | Buffered amount > 1 MB → close `1013` | Client reconnects with `since=<lastSeq>` and replays |
-| Gemini timeout/error/bad JSON/ungrounded output | Caller gets `null`/rejection | Deterministic grounded template (commentary, summary) or layer-1-only moderation / canonical refusal (Ask) |
-| Summary job crash after commit | `innings_summaries` row remains `pending` | Visible state; can be retried/rebuilt from ball data (`facts` snapshot is stored in the row) |
-| Prediction at the over boundary | Depends on commit order | Decided by the `FOR SHARE` vs `FOR UPDATE` lock: accepted only if committed before the over's first legal ball |
+| Postgres briefly unavailable at boot | Server retries schema/seed 20x at 1 s intervals | Boot succeeds once Postgres is up; otherwise exits non-zero |
+| Redis not configured | `LocalBus`, in-process chat rate limits, single/worker-0 simulator | Full functionality inside one process (tests/dev) |
+| Redis configured but unreachable | Workers keep serving; chat limiter falls back to memory; simulator waits for lease (unless already held) | Resumes when Redis returns; clients replay via `since` |
+| Worker crash | Cluster primary respawns it after 500 ms | Clients reconnect with `since` and replay the gap |
+| Slow/stalled WS client | Buffered amount > 1 MB -> close `1013` | Client reconnects with `since=<lastSeq>` |
+| Plan2API timeout/error/bad JSON/ungrounded | Caller gets `null` | Deterministic grounded templates / layer-1 moderation / canonical refusal / fallback news analysis |
+| Cricbuzz list or detail fetch fails | Single-flight cache serves stale; circuit breaker opens 15 s; last DB snapshot as last resort | Next successful poll refreshes; UI shows cached-snapshot notice, never a 500 |
+| Cricbuzz markup change | Parser may return partial/empty detail for a match | Fixture tests catch known shapes; `scripts/probe-feeds.ts` speeds diagnosis; list still works from other parsed fields; roadmap: canary + parser alerts |
+| ESPN RSS missing | News still ingested from Cricbuzz pages | Other source keeps working |
+| Push keys missing | `/api/push/public-key` reports disabled, bell shows a friendly message | Add VAPID keys |
+| Service worker unavailable (private mode) | App works online; push subscription fails gracefully | Message suggests a normal window |
+| Summary job crash after commit | `innings_summaries` row stays `pending` | Facts snapshot stored in row for retry |
 
----
+### 14.3 Planning / roadmap
 
-## 14. Future work (explicitly not part of this submission)
+**Phase 0 - before submission (operator actions):** rotate the Plan2API key (it was exposed during setup); re-enable AI (`LLM_MODE=plan2api` + restart) and confirm `ai_status='ai'` news + live commentary/summary/ask; deploy to Oracle Always Free + Supabase + domain per `deploy/oracle-setup.md`; run `BASE_URL=https://<domain> npm run verify:live` + `loadtest` + PWA/push/voice checks over HTTPS; choose the final cadence (`SIM_TARGET_MS=45000` calm vs `2000` strict <= 3 s); fill the live link; final secret scan + push.
 
-- **Bonus features:** web-push notifications for wickets (table `push_subscriptions` reserved, VAPID env placeholders present), PWA offline scorecard (service worker + cache), voice Ask (Web Speech API).
-- Aggregate presence across instances; per-match Redis channels; Redis-backed distributed commentary/summary workers; Ask rate limiting/token budget for paid LLM keys; refresh-token rotation; IP-level edge limits.
+**Phase 1 - next product iteration:**
+
+1. **Interactive real matches:** extend the match adapter so real Cricbuzz fixtures support predictions, leaderboard, chat, and grounded Ask (poller-driven ball diffing instead of simulator).
+2. **Server-pushed real scores:** publish Cricbuzz list/detail diffs over `/ws` rooms (`live:<id>`), keep polling as fallback; real match pages and home append new balls/score changes without reload.
+3. **News desk upgrades:** cross-source dedupe (canonical URLs + title similarity), full article pages, live "new story" badge, backlog re-analysis, tag/team pages, more feeds, AI extraction of key facts.
+4. **AI cost & latency controls:** Redis-backed response cache, Ask per-user rate limit, per-feature daily budgets, fallback provider chain, versioned prompts.
+5. **Match centre breadth:** series pages, player pages, points tables, recent-overs strip on real matches.
+
+**Phase 2 - scale & hardening:**
+
+1. **Realtime tier:** dedicated WS gateway with Redis Streams / NATS, per-match channels, graceful connection draining on deploy; target 100k concurrent fans per live match.
+2. **Data tier:** PgBouncer / read replicas, Redis cache shared across workers for live list/detail, CDN in front of static and ISR pages, archived completed matches.
+3. **Observability & QA:** structured logs, Prometheus metrics (expand `/api/metrics`), uptime checks, Sentry, Playwright E2E in CI, recorded Cricbuzz fixture canary.
+4. **Trust & safety:** report/block users, admin moderation console, abuse analytics.
+
+**Out of scope:** betting/odds, fantasy, payments, multi-language UI, native mobile apps, user-uploaded media.
