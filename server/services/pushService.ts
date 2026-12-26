@@ -113,7 +113,8 @@ export function buildWicketPush(matchId: string, ball: WireBall): WicketPushPayl
   return {
     title: 'Wicket! 🏏',
     body: `${who} ${how} — ${ball.score.runs}/${ball.score.wickets} (${ball.score.overs} ov)`,
-    url: '/',
+    // Deep-link straight to the match centre, not the portal home.
+    url: `/match/${encodeURIComponent(matchId)}`,
     tag: `wicket-${matchId}-${ball.seq}`,
     seq: ball.seq,
     matchId,
