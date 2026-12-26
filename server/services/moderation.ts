@@ -21,7 +21,7 @@ const BLOCK_RULES: BlockRule[] = [
   {
     category: 'threat',
     pattern:
-      /\b(kill\s+(yourself|urself|your ?self)|kys|(?:i('| a)?ll|i\s+will|i'm\s+going\s+to|im\s+going\s+to|i\s+am\s+going\s+to)\s+(kill|hurt|beat|find|stab|shoot)\s+you|hope\s+you\s+(die|burn)|go\s+die|shoot\s+you|stab\s+you|watch\s+your\s+back)\b/i,
+      /\b(kill\s*(yourself|urself|your ?self)|kys|(?:i('| a)?ll|i\s+will|i'm\s+going\s+to|im\s+going\s+to|i\s+am\s+going\s+to)\s+(kill|hurt|beat|find|stab|shoot)\s+you|hope\s+you\s+(die|burn)|go\s+die|shoot\s+you|stab\s+you|watch\s+your\s+back)\b/i,
   },
   {
     category: 'sexual',
@@ -54,20 +54,32 @@ const BLOCK_RULES: BlockRule[] = [
   },
 ];
 
+// Zero-width, bidi-control, soft-hyphen and variation-selector characters used to split words.
+const INVISIBLE_CHARS = /[\u00AD\u034F\u061C\u115F\u1160\u17B4\u17B5\u180E\u200B-\u200F\u202A-\u202E\u2060-\u206F\u3164\uFE00-\uFE0F\uFEFF\uFFA0]/g;
+
 function normalizeForWords(text: string): string {
-  return text
-    .toLowerCase()
-    .replace(/[0@]/g, 'o')
-    .replace(/[1!|]/g, 'i')
-    .replace(/3/g, 'e')
-    .replace(/4/g, 'a')
-    .replace(/5/g, 's')
-    .replace(/7/g, 't')
-    // Collapse single-character obfuscation such as "i.d.i.o.t" / "i_d_i_o_t" into one word.
-    .replace(/\b(?:\w[._-])+\w\b/g, (chunk) => chunk.replace(/[._-]/g, ''))
-    .replace(/[._-]+/g, ' ')
-    .replace(/\s+/g, ' ')
-    .trim();
+  return (
+    text
+      // Fold full-width/compatibility glyphs (NFKC) and drop invisible characters first so
+      // "i\u200Bd\u200Biot" or full-width "ｉｄｉｏｔ" normalise before leetspeak mapping.
+      .normalize('NFKC')
+      .replace(INVISIBLE_CHARS, '')
+      .toLowerCase()
+      .replace(/[0@]/g, 'o')
+      .replace(/[1!|]/g, 'i')
+      .replace(/3/g, 'e')
+      .replace(/4/g, 'a')
+      .replace(/5/g, 's')
+      .replace(/7/g, 't')
+      // Collapse single-character obfuscation such as "i.d.i.o.t" / "i_d_i_o_t" into one word.
+      .replace(/\b(?:\w[._-])+\w\b/g, (chunk) => chunk.replace(/[._-]/g, ''))
+      // Collapse space-separated single letters such as "f u c k" or "i d i o t".
+      // Only single spaces are joined, so "k i l l   y o u r s e l f" becomes "kill yourself".
+      .replace(/\b(?:[a-z][ \t]){2,}[a-z]\b/g, (chunk) => chunk.replace(/[ \t]/g, ''))
+      .replace(/[._-]+/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim()
+  );
 }
 
 /** Layer-1 moderation verdict. Links/phones/handles are checked on the raw text. */
