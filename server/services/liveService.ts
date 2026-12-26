@@ -8,6 +8,8 @@
 // use: poll upstream, diff, fan out to clients). All state lives on `globalThis` so the
 // custom server's poller and Next.js route handlers share one cache in the same process.
 
+import { getBus } from '../bus';
+import { isFeedPollerWorker } from '../config';
 import { query } from '../db';
 import { ApiError } from '../http';
 import { CircuitBreaker, SingleFlightCache, type CacheOutcome, type CacheStats } from '../live/cache';
@@ -17,6 +19,7 @@ import {
   type CbLiveMatch,
   type CbMatchDetail,
 } from '../providers/cricbuzz';
+import { getRedis } from '../redis';
 
 export type LiveMatch = CbLiveMatch;
 export type LiveMatchDetail = CbMatchDetail;
@@ -59,6 +62,8 @@ interface LiveRuntime {
   timer: NodeJS.Timeout | null;
   polling: boolean;
   lastSignature: string | null;
+  /** Last successfully persisted payload/detail content signatures per match id. */
+  persistedSignatures: Map<string, { payload: string; detail?: string }>;
 }
 
 const globalForLive = globalThis as unknown as { __kbLiveRuntime?: LiveRuntime };
@@ -115,6 +120,7 @@ function getRuntime(): LiveRuntime {
     timer: null,
     polling: false,
     lastSignature: null,
+    persistedSignatures: new Map(),
   };
   globalForLive.__kbLiveRuntime = runtime;
   return runtime;
@@ -138,6 +144,7 @@ export function resetLiveRuntime(): void {
   runtime.lastSuccessAt = null;
   runtime.lastListFetchedAt = null;
   runtime.lastSignature = null;
+  runtime.persistedSignatures.clear();
 }
 
 // ── Persistence (durable snapshot + change_seq diff) ──────────────────────────────────────
@@ -152,7 +159,36 @@ function logPersistenceError(err: unknown): void {
   }
 }
 
-async function persistMatchRow(match: CbLiveMatch, detail: CbMatchDetail | null): Promise<void> {
+const PERSIST_CONCURRENCY = 4;
+
+/** Stable content signature: ignores fetch-time metadata (`updatedAt`, `fetchedAt`). */
+function contentSignature(value: object): string {
+  const record = { ...(value as Record<string, unknown>) };
+  delete record.updatedAt;
+  delete record.fetchedAt;
+  return JSON.stringify(record);
+}
+
+/**
+ * Upserts one match snapshot only when its content actually changed since the last successful
+ * write in this process. The in-memory signature is updated only after the query succeeds, so a
+ * failed write is retried on the next poll (no permanent skip, no write every tick).
+ */
+async function persistMatchRow(
+  runtime: LiveRuntime,
+  match: CbLiveMatch,
+  detail: CbMatchDetail | null,
+): Promise<boolean> {
+  const payloadSig = contentSignature(match);
+  const detailSig = detail ? contentSignature(detail) : undefined;
+  const previous = runtime.persistedSignatures.get(match.id);
+  if (
+    previous &&
+    previous.payload === payloadSig &&
+    (detailSig === undefined || previous.detail === detailSig)
+  ) {
+    return false;
+  }
   try {
     await query(
       `INSERT INTO live_matches (id, source, source_id, state, status, payload, detail, change_seq, last_changed_at, updated_at)
@@ -180,15 +216,39 @@ async function persistMatchRow(match: CbLiveMatch, detail: CbMatchDetail | null)
         detail ? JSON.stringify(detail) : null,
       ],
     );
+    runtime.persistedSignatures.set(match.id, {
+      payload: payloadSig,
+      detail: detailSig ?? runtime.persistedSignatures.get(match.id)?.detail ?? previous?.detail,
+    });
+    return true;
   } catch (err) {
     logPersistenceError(err);
+    return false;
   }
 }
 
-function persistList(matches: LiveMatch[]): void {
-  for (const match of matches) {
-    void persistMatchRow(match, null);
-  }
+/**
+ * Persists only changed matches from the list poller, with bounded write concurrency, so a
+ * 34-match Cricbuzz list does not stampede Postgres every 2.5 s with identical snapshots.
+ */
+async function persistList(runtime: LiveRuntime, matches: LiveMatch[]): Promise<void> {
+  const changed = matches.filter((match) => {
+    const previous = runtime.persistedSignatures.get(match.id);
+    return !previous || previous.payload !== contentSignature(match);
+  });
+  if (changed.length === 0) return;
+  let next = 0;
+  const workers = Array.from(
+    { length: Math.min(PERSIST_CONCURRENCY, changed.length) },
+    async () => {
+      while (next < changed.length) {
+        const index = next;
+        next += 1;
+        await persistMatchRow(runtime, changed[index], null);
+      }
+    },
+  );
+  await Promise.all(workers);
 }
 
 // ── Loaders ───────────────────────────────────────────────────────────────────────────────
@@ -221,15 +281,55 @@ function signatureOf(matches: LiveMatch[]): string {
     .join('|');
 }
 
+const REDIS_LIVE_LIST_KEY = 'krikbuzz:live:list:v1';
+const REDIS_LIVE_TTL_SEC = 6 * 60 * 60;
+
+interface RedisLiveListPayload {
+  fetchedAt: number;
+  signature: string;
+  matches: LiveMatch[];
+}
+
+async function writeListToRedis(payload: RedisLiveListPayload): Promise<void> {
+  const redis = getRedis();
+  if (!redis || redis.status !== 'ready') return;
+  try {
+    await redis.set(REDIS_LIVE_LIST_KEY, JSON.stringify(payload), 'EX', REDIS_LIVE_TTL_SEC);
+  } catch (err) {
+    logPersistenceError(err);
+  }
+}
+
+async function readListFromRedis(): Promise<RedisLiveListPayload | null> {
+  const redis = getRedis();
+  if (!redis || redis.status !== 'ready') return null;
+  try {
+    const raw = await redis.get(REDIS_LIVE_LIST_KEY);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw) as Partial<RedisLiveListPayload>;
+    if (!Array.isArray(parsed.matches) || !Number.isFinite(parsed.fetchedAt)) return null;
+    return {
+      fetchedAt: Number(parsed.fetchedAt),
+      signature: typeof parsed.signature === 'string' ? parsed.signature : '',
+      matches: parsed.matches,
+    };
+  } catch {
+    return null;
+  }
+}
+
 async function loadLiveList(runtime: LiveRuntime): Promise<LiveMatch[]> {
   try {
     const fetched = await fetchCricbuzzLive();
     const matches = sortMatches(fetched);
+    const fetchedAt = Date.now();
     runtime.lastError = null;
-    runtime.lastSuccessAt = Date.now();
-    runtime.lastListFetchedAt = runtime.lastSuccessAt;
-    persistList(matches);
+    runtime.lastSuccessAt = fetchedAt;
+    runtime.lastListFetchedAt = fetchedAt;
+    await persistList(runtime, matches);
     const signature = signatureOf(matches);
+    // Share normalised list across cluster workers via Redis L2 cache.
+    void writeListToRedis({ fetchedAt, signature, matches });
     if (signature !== runtime.lastSignature) {
       const previous = runtime.lastSignature;
       runtime.lastSignature = signature;
@@ -240,6 +340,13 @@ async function loadLiveList(runtime: LiveRuntime): Promise<LiveMatch[]> {
           `[live] Cricbuzz update · ${matches.length} matches (live ${counts.live}, break ${counts.break}, upcoming ${counts.upcoming}, completed ${counts.completed})`,
         );
       }
+      // Push live updates immediately to SSE listeners across every worker.
+      getBus().publish({
+        type: 'live_update',
+        fetchedAt,
+        signature,
+        matches,
+      });
     }
     return matches;
   } catch (err) {
@@ -337,7 +444,22 @@ export async function listLiveMatches(options: { forceRefresh?: boolean } = {}):
   const key = 'live:list';
   const loader = (): Promise<LiveMatch[]> => loadLiveList(runtime);
   const peek = runtime.listCache.peek(key);
+  // Non-leader cluster workers read Redis L2 cache first so they don't hit Cricbuzz directly.
+  if (!options.forceRefresh && !isFeedPollerWorker() && (!peek || peek.ageMs > runtime.freshMs)) {
+    const l2 = await readListFromRedis();
+    if (l2) {
+      const ageMs = Math.max(0, Date.now() - l2.fetchedAt);
+      runtime.listCache.set(key, l2.matches, l2.fetchedAt);
+      runtime.lastListFetchedAt = l2.fetchedAt;
+      if (ageMs <= runtime.freshMs * 2) {
+        return { matches: l2.matches, meta: listMeta(runtime, 'fresh', ageMs) };
+      }
+      runtime.listCache.markStaleServed();
+      return { matches: l2.matches, meta: listMeta(runtime, 'stale', ageMs) };
+    }
+  }
   if (!options.forceRefresh && peek && peek.ageMs > runtime.freshMs) {
+    runtime.listCache.markStaleServed();
     void runtime.listCache.get(key, loader).catch(() => undefined);
     return { matches: peek.value, meta: listMeta(runtime, 'stale', peek.ageMs) };
   }
@@ -364,7 +486,7 @@ async function loadLiveDetail(runtime: LiveRuntime, sourceId: number): Promise<L
     const detail = await fetchCricbuzzMatch(sourceId);
     runtime.lastError = null;
     runtime.lastSuccessAt = Date.now();
-    void persistMatchRow(detail, detail);
+    await persistMatchRow(runtime, detail, detail);
     return detail;
   } catch (err) {
     runtime.lastError = errorMessage(err);
@@ -407,6 +529,7 @@ export async function getLiveMatchDetail(
   const loader = (): Promise<LiveMatchDetail> => loadLiveDetail(runtime, sourceId);
   const peek = runtime.detailCache.peek(key);
   if (!options.forceRefresh && peek && peek.ageMs > runtime.freshMs) {
+    runtime.detailCache.markStaleServed();
     void runtime.detailCache.get(key, loader).catch(() => undefined);
     return {
       match: peek.value,

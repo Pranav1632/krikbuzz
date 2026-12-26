@@ -182,6 +182,14 @@ export class SingleFlightCache<T> {
     return { value: entry.value, ageMs: Math.max(0, this.now() - entry.loadedAt) };
   }
 
+  /**
+   * Callers that serve a stale value straight from `peek()` (stale-while-revalidate) report
+   * it here so `stats.staleServed` accounts for every stale response, not just error fallbacks.
+   */
+  markStaleServed(): void {
+    this.stats.staleServed += 1;
+  }
+
   /** Stores a value directly (used when seeding from a durable snapshot). */
   set(key: string, value: T, loadedAt = this.now()): void {
     this.entries.set(key, { value, loadedAt, lastAccessAt: this.now() });

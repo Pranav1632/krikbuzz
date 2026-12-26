@@ -177,9 +177,56 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
   useEffect(() => {
     aliveRef.current = true;
     if (!initial) void refresh();
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible') void refresh(true);
-    }, POLL_MS);
+
+    let sseHealthy = false;
+    let source: EventSource | null = null;
+    const poll = (): void => {
+      if (!sseHealthy && document.visibilityState === 'visible') void refresh(true);
+    };
+    const timer = setInterval(poll, POLL_MS);
+
+    if (typeof EventSource !== 'undefined') {
+      try {
+        source = new EventSource('/api/live/stream');
+        source.addEventListener('open', () => {
+          sseHealthy = true;
+        });
+        source.addEventListener('live', (event) => {
+          if (!aliveRef.current) return;
+          try {
+            const payload = JSON.parse((event as MessageEvent<string>).data) as LiveMatchesResponse;
+            if (Array.isArray(payload.matches)) {
+              setData((prev) => ({
+                matches: payload.matches,
+                meta: {
+                  ...payload.meta,
+                  stats: payload.meta.stats ?? prev?.meta.stats ?? {
+                    hits: 0,
+                    misses: 0,
+                    coalesced: 0,
+                    staleServed: 0,
+                    errors: 0,
+                    upstreamCalls: 0,
+                    upstreamErrors: 0,
+                    totalUpstreamMs: 0,
+                  },
+                },
+              }));
+              setError(null);
+              sseHealthy = true;
+            }
+          } catch {
+            // ignore malformed SSE frame; polling fallback covers it
+          }
+        });
+        source.addEventListener('error', () => {
+          sseHealthy = false;
+        });
+      } catch {
+        sseHealthy = false;
+      }
+    }
+
     const onVisible = (): void => {
       if (document.visibilityState === 'visible') void refresh(true);
     };
@@ -187,6 +234,7 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
     return () => {
       aliveRef.current = false;
       clearInterval(timer);
+      source?.close();
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [initial, refresh]);
