@@ -1,12 +1,13 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Newspaper, RefreshCw } from 'lucide-react';
-import { getNews, getNewsCategories } from '@/lib/api';
+import { Newspaper, RefreshCw, Sparkles } from 'lucide-react';
+import { getNews, getNewsCategories, getNewsDigest } from '@/lib/api';
 import {
   NEWS_CATEGORY_NAMES,
   type NewsArticle,
   type NewsCategoriesResponse,
+  type NewsDigestResponse,
   type NewsListResponse,
 } from '@/lib/portal-types';
 import { cn } from '@/lib/format';
@@ -104,12 +105,29 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
   const [categories, setCategories] = useState<NewsCategoriesResponse | null>(initialCategories);
   const [category, setCategory] = useState<string>(initial?.category ?? ALL);
   const [loading, setLoading] = useState(false);
+  const [digest, setDigest] = useState<NewsDigestResponse | null>(null);
+  const [digestLoading, setDigestLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const aliveRef = useRef(true);
   const requestId = useRef(0);
   const activeCategoryRef = useRef(category);
 
   activeCategoryRef.current = category;
+
+  const loadDigest = useCallback(async (nextCategory: string, refresh = false) => {
+    setDigestLoading(true);
+    try {
+      const res = await getNewsDigest({
+        category: nextCategory === ALL ? undefined : nextCategory,
+        refresh,
+      });
+      if (aliveRef.current && activeCategoryRef.current === nextCategory) setDigest(res);
+    } catch {
+      // keep previous digest visible if slow/unavailable
+    } finally {
+      if (aliveRef.current) setDigestLoading(false);
+    }
+  }, []);
 
   const load = useCallback(async (nextCategory: string, opts: { quiet?: boolean } = {}) => {
     const id = ++requestId.current;
@@ -134,6 +152,7 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
   useEffect(() => {
     aliveRef.current = true;
     if (!initial) void load(ALL);
+    void loadDigest(initial?.category ?? ALL);
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void load(activeCategoryRef.current, { quiet: true });
     }, AUTO_REFRESH_MS);
@@ -146,7 +165,7 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [initial, load]);
+  }, [initial, load, loadDigest]);
 
   const counts = useMemo(() => {
     const map = new Map<string, number>();
@@ -169,6 +188,7 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
     if (name === category) return;
     setCategory(name);
     void load(name);
+    void loadDigest(name);
   }
 
   const articles = payload?.articles ?? [];
@@ -229,6 +249,62 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
           );
         })}
       </div>
+
+      {/* AI News Desk Summary Briefing */}
+      {(digest || digestLoading) && (
+        <aside
+          aria-label="AI News Desk Summary"
+          className="mt-4 rounded-lg border border-line bg-slate-50 p-3.5 sm:p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-brand" aria-hidden />
+              <h3 className="text-[13px] font-bold text-ink">
+                News Desk Summary{isFiltered ? ` — ${category}` : ''}
+              </h3>
+              {digest && (
+                <span
+                  className={cn(
+                    'rounded-full border px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wide',
+                    digest.source === 'ai'
+                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
+                      : 'border-slate-200 bg-white text-slate-600',
+                  )}
+                >
+                  {digest.source === 'ai' ? 'AI Digest' : 'Desk Digest'}
+                </span>
+              )}
+            </div>
+            <button
+              type="button"
+              disabled={digestLoading}
+              onClick={() => void loadDigest(category, true)}
+              className="inline-flex items-center gap-1 rounded border border-line bg-white px-2 py-0.5 text-[10.5px] font-semibold text-slate-600 hover:border-slate-300 disabled:opacity-60"
+            >
+              <RefreshCw className={cn('h-3 w-3', digestLoading && 'animate-spin')} aria-hidden />
+              {digestLoading ? 'Summarising…' : 'Refresh AI'}
+            </button>
+          </div>
+          {digest ? (
+            <>
+              <p className="mt-2 text-[12.5px] leading-relaxed text-slate-700">{digest.summary}</p>
+              <ul className="mt-2.5 grid gap-1.5 sm:grid-cols-3">
+                {digest.highlights.map((h, i) => (
+                  <li
+                    key={`${i}-${h}`}
+                    className="rounded border border-line bg-white px-2.5 py-1.5 text-[11px] leading-snug text-slate-600"
+                  >
+                    <span className="mr-1 font-mono text-[10px] font-bold text-brand">0{i + 1}</span>
+                    {h}
+                  </li>
+                ))}
+              </ul>
+            </>
+          ) : (
+            <p className="mt-2 text-xs text-slate-500">Generating AI briefing from the latest headlines…</p>
+          )}
+        </aside>
+      )}
 
       {error && (
         <div
@@ -326,7 +402,7 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
                           {article.title}
                         </a>
                       </h3>
-                      <p className="mt-1 hidden text-[12.5px] leading-relaxed text-slate-600 sm:line-clamp-2">
+                      <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-slate-600 sm:text-[12.5px]">
                         {article.summary || article.excerpt}
                       </p>
                       <MetaRow article={article} className="mt-1.5" />

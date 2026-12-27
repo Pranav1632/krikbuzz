@@ -9,9 +9,12 @@ import type {
   WireBall,
 } from './types';
 import type {
+  LiveAskResponse,
   LiveMatchDetailResponse,
   LiveMatchesResponse,
+  LiveMatchInsightsResponse,
   NewsCategoriesResponse,
+  NewsDigestResponse,
   NewsListResponse,
 } from './portal-types';
 
@@ -233,6 +236,35 @@ export function getNews(
 
 export function getNewsCategories(signal?: AbortSignal): Promise<NewsCategoriesResponse> {
   return request<NewsCategoriesResponse>('/api/news/categories', { signal });
+}
+
+export function getNewsDigest(
+  options: { category?: string | null; refresh?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<NewsDigestResponse> {
+  const params = new URLSearchParams();
+  if (options.category) params.set('category', options.category);
+  if (options.refresh) params.set('refresh', '1');
+  const query = params.toString();
+  return request<NewsDigestResponse>(`/api/news/summary${query ? `?${query}` : ''}`, { signal });
+}
+
+export function getLiveMatchInsights(
+  id: string,
+  options: { refresh?: boolean } = {},
+  signal?: AbortSignal,
+): Promise<LiveMatchInsightsResponse> {
+  const qs = options.refresh ? '?refresh=1' : '';
+  return request<LiveMatchInsightsResponse>(`/api/live/matches/${encodeURIComponent(id)}/insights${qs}`, {
+    signal,
+  });
+}
+
+export function askLiveMatchApi(id: string, question: string): Promise<LiveAskResponse> {
+  return request<LiveAskResponse>(`/api/live/matches/${encodeURIComponent(id)}/ask`, {
+    method: 'POST',
+    body: { question },
+  });
 }
 
 export interface PushPublicKeyResponse {

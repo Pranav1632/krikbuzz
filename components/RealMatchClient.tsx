@@ -2,18 +2,21 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ArrowLeft, CalendarClock, MapPin, RefreshCw, Target } from 'lucide-react';
-import { getLiveMatchDetail } from '@/lib/api';
+import { ArrowLeft, CalendarClock, MapPin, RefreshCw, Sparkles, Target } from 'lucide-react';
+import { getLiveMatchDetail, getLiveMatchInsights } from '@/lib/api';
 import type {
   LiveBatter,
   LiveBowler,
   LiveMatchDetail,
   LiveMatchDetailResponse,
+  LiveMatchInsightsResponse,
   LiveMiniScore,
   LiveScorecardInnings,
   LiveTeamRef,
 } from '@/lib/portal-types';
 import { cn, formatOvers, formatStartIst, teamTone } from '@/lib/format';
+import { LiveMatchInsights, WinProbStrip } from './LiveMatchInsights';
+import { LiveAskPanel } from './LiveAskPanel';
 
 interface RealMatchClientProps {
   id: string;
@@ -266,9 +269,26 @@ export function RealMatchClient({ id, initial }: RealMatchClientProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
-  const [tab, setTab] = useState<'scorecard' | 'commentary'>('scorecard');
+  const [tab, setTab] = useState<'insights' | 'scorecard' | 'commentary' | 'ask'>('insights');
+  const [insights, setInsights] = useState<LiveMatchInsightsResponse | null>(null);
+  const [insightsLoading, setInsightsLoading] = useState(false);
   const aliveRef = useRef(true);
   const requestId = useRef(0);
+
+  const loadInsights = useCallback(
+    async (forceRefresh = false) => {
+      setInsightsLoading(true);
+      try {
+        const res = await getLiveMatchInsights(id, { refresh: forceRefresh });
+        if (aliveRef.current) setInsights(res);
+      } catch {
+        // leave previous insights visible if transient failure
+      } finally {
+        if (aliveRef.current) setInsightsLoading(false);
+      }
+    },
+    [id],
+  );
 
   const refresh = useCallback(
     async (quiet = false) => {
@@ -298,6 +318,7 @@ export function RealMatchClient({ id, initial }: RealMatchClientProps) {
   useEffect(() => {
     aliveRef.current = true;
     if (!initial) void refresh();
+    void loadInsights(false);
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible') void refresh(true);
     }, POLL_MS);
@@ -310,7 +331,7 @@ export function RealMatchClient({ id, initial }: RealMatchClientProps) {
       clearInterval(timer);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [id, initial, refresh]);
+  }, [id, initial, loadInsights, refresh]);
 
   const match = payload?.match ?? null;
 
@@ -445,15 +466,23 @@ export function RealMatchClient({ id, initial }: RealMatchClientProps) {
               <MiniScoreCard match={match} mini={match.miniscore} />
             </div>
           )}
+
+          {insights && (
+            <div className="mt-4 border-t border-line pt-4">
+              <WinProbStrip analytics={insights.analytics} />
+            </div>
+          )}
         </div>
       </section>
 
       {/* Tabs */}
-      <div className="mt-4 flex items-center gap-1 border-b border-line" role="tablist" aria-label="Match details">
+      <div className="kb-scroll mt-4 flex items-center gap-1 overflow-x-auto border-b border-line" role="tablist" aria-label="Match details">
         {(
           [
+            { key: 'insights', label: 'AI & Graphs', count: null },
             { key: 'scorecard', label: 'Scorecard', count: match.scorecard.length },
             { key: 'commentary', label: 'Commentary', count: match.commentary.filter((c) => c.type === 'commentary').length },
+            { key: 'ask', label: 'Ask AI', count: null },
           ] as const
         ).map((item) => (
           <button
@@ -463,20 +492,34 @@ export function RealMatchClient({ id, initial }: RealMatchClientProps) {
             aria-selected={tab === item.key}
             onClick={() => setTab(item.key)}
             className={cn(
-              '-mb-px inline-flex items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] font-semibold transition-colors',
+              '-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] font-semibold transition-colors',
               tab === item.key ? 'border-brand text-brand' : 'border-transparent text-slate-500 hover:text-ink',
             )}
           >
+            {(item.key === 'insights' || item.key === 'ask') && (
+              <Sparkles className="h-3.5 w-3.5 text-brand" aria-hidden />
+            )}
             {item.label}
-            <span className={cn('rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums', tab === item.key ? 'bg-brand-soft text-brand' : 'bg-slate-100 text-slate-500')}>
-              {item.count}
-            </span>
+            {item.count !== null && (
+              <span className={cn('rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums', tab === item.key ? 'bg-brand-soft text-brand' : 'bg-slate-100 text-slate-500')}>
+                {item.count}
+              </span>
+            )}
           </button>
         ))}
       </div>
 
       <div className="mt-4">
-        {tab === 'scorecard' ? (
+        {tab === 'insights' ? (
+          <LiveMatchInsights
+            match={match}
+            insights={insights}
+            loading={insightsLoading}
+            onRefreshAi={() => void loadInsights(true)}
+          />
+        ) : tab === 'ask' ? (
+          <LiveAskPanel matchId={match.id} />
+        ) : tab === 'scorecard' ? (
           match.scorecard.length === 0 ? (
             <EmptyPanel text="The scorecard has not been published for this match yet. It usually appears once the toss has happened." />
           ) : (

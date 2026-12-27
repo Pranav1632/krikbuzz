@@ -1,5 +1,6 @@
 'use client';
 
+import Link from 'next/link';
 import {
   Bell,
   BellOff,
@@ -9,6 +10,7 @@ import {
   LogIn,
   LogOut,
   ShieldCheck,
+  SlidersHorizontal,
   Users,
   Wifi,
   WifiOff,
@@ -253,6 +255,17 @@ export function Header({
               Sign in
             </button>
           )}
+
+          {/* Added button for invigilator / judge to configure as per their need */}
+          <Link
+            href="/admin"
+            title="Admin operator controls (for invigilator / judge to configure AI & cadence)"
+            aria-label="Open admin configuration panel"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white px-2 text-[11px] font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-ink sm:px-2.5 sm:text-xs"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden />
+            <span className="hidden md:inline">Admin</span>
+          </Link>
         </div>
       </div>
     </header>

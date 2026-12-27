@@ -39,4 +39,16 @@ export class MockProvider implements LlmProvider {
   async analyzeNews(input: NewsAnalysisInput): Promise<NewsAnalysisOutput | null> {
     return fallbackNewsAnalysis(input);
   }
+
+  async generateLiveInsights(): Promise<null> {
+    return null;
+  }
+
+  async answerLiveQuestion(): Promise<null> {
+    return null;
+  }
+
+  async generateNewsDigest(): Promise<null> {
+    return null;
+  }
 }

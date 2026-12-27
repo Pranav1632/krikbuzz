@@ -239,3 +239,93 @@ export interface NewsCategoriesResponse {
   total: number;
   meta: NewsMeta;
 }
+
+export interface NewsDigestResponse {
+  summary: string;
+  highlights: string[];
+  category: NewsCategory | null;
+  storyCount: number;
+  aiCount: number;
+  source: 'ai' | 'fallback';
+  generatedAt: string;
+  cached: boolean;
+}
+
+export interface LiveWinProbability {
+  team1Name: string;
+  team1Short: string;
+  team1Pct: number;
+  team2Name: string;
+  team2Short: string;
+  team2Pct: number;
+  favoredShort: string | null;
+  confidence: 'High' | 'Moderate' | 'Even';
+  basis: string;
+}
+
+export interface LiveProjectionPoint {
+  over: number;
+  actual: number | null;
+  projectedLow: number;
+  projectedMid: number;
+  projectedHigh: number;
+  par: number;
+}
+
+export interface LiveOverBar {
+  over: number;
+  runs: number;
+  bucket: '0-5' | '6-10' | '11+';
+  hasWicket: boolean;
+}
+
+export interface LiveNextOverPrediction {
+  nextOver: number | null;
+  recommended: '0-5' | '6-10' | '11+';
+  probabilities: Array<{ bucket: '0-5' | '6-10' | '11+'; pct: number }>;
+  rationale: string;
+}
+
+export interface LiveMatchAnalytics {
+  formatLabel: string;
+  maxOvers: number;
+  parRate: number;
+  currentRuns: number;
+  currentWickets: number;
+  currentOvers: number;
+  currentRunRate: number;
+  projectedScore: { low: number; mid: number; high: number } | null;
+  winProbability: LiveWinProbability;
+  projection: LiveProjectionPoint[];
+  recentOvers: LiveOverBar[];
+  nextOverPrediction: LiveNextOverPrediction;
+  topBatter: { name: string; team: string; runs: number; balls: number; fours: number; sixes: number; strikeRate: number } | null;
+  topBowler: { name: string; team: string; wickets: number; runs: number; overs: string; economy: number } | null;
+  totalBoundaries: { fours: number; sixes: number };
+}
+
+export interface LiveMatchInsightsResponse {
+  matchId: string;
+  summary: string;
+  highlights: string[];
+  tacticalNote: string;
+  source: 'ai' | 'fallback';
+  model: string | null;
+  analytics: LiveMatchAnalytics;
+  generatedAt: string;
+  cached: boolean;
+}
+
+export interface LiveAskToolTrace {
+  tool: string;
+  ms: number;
+  ok: boolean;
+}
+
+export interface LiveAskResponse {
+  answer: string;
+  tools: LiveAskToolTrace[];
+  mode: 'single' | 'parallel' | 'compare' | 'llm' | 'refusal';
+  latencyMs: number;
+  source: 'tools' | 'ai' | 'fallback';
+}

@@ -796,6 +796,108 @@ export async function listNewsCategories(): Promise<NewsCategoriesPayload> {
   };
 }
 
+export interface NewsDigest {
+  summary: string;
+  highlights: string[];
+  category: NewsCategory | null;
+  storyCount: number;
+  aiCount: number;
+  source: 'ai' | 'fallback';
+  generatedAt: string;
+  cached: boolean;
+}
+
+const globalForDigest = globalThis as unknown as {
+  __kbNewsDigestCache?: Map<string, { key: string; expiresAt: number; payload: Omit<NewsDigest, 'cached'> }>;
+};
+
+function getDigestCache() {
+  if (!globalForDigest.__kbNewsDigestCache) {
+    globalForDigest.__kbNewsDigestCache = new Map();
+  }
+  return globalForDigest.__kbNewsDigestCache;
+}
+
+function buildFallbackDigest(category: NewsCategory | null, articles: NewsArticle[]): { summary: string; highlights: string[] } {
+  if (articles.length === 0) {
+    return {
+      summary: 'No cricket headlines are on the desk yet. Fresh updates are fetched from Cricbuzz and ESPNcricinfo automatically.',
+      highlights: [
+        'Sources monitored: Cricbuzz and ESPNcricinfo',
+        'Automatic refresh runs in the background every 10 minutes',
+        'AI summaries run automatically when PLAN2API_KEY is set',
+      ],
+    };
+  }
+  const top = articles[0];
+  const label = category ? `${category} cricket` : 'world cricket';
+  const summary = `Latest across ${label} (${articles.length} stories): ${top.title}. ${top.summary || top.excerpt}`.slice(0, 360);
+  const highlights = articles.slice(0, 3).map((a) => `${a.category}: ${a.title}`.slice(0, 140));
+  while (highlights.length < 3) {
+    highlights.push(`Desk tracks ${articles.length} current ${label} reports`);
+  }
+  return { summary, highlights };
+}
+
+/**
+ * Generates (and caches for 5 min) a grounded briefing across the top latest news stories.
+ * Uses getMandatoryLlmProvider() so it always runs real AI when PLAN2API_KEY is configured.
+ */
+export async function getNewsDigest(
+  category: NewsCategory | null = null,
+  options: { forceRefresh?: boolean } = {},
+): Promise<NewsDigest> {
+  const listed = await listNews({ category, limit: 10 });
+  const articles = listed.articles;
+  const cacheKey = category ?? '__ALL__';
+  const signature = articles.map((a) => `${a.id}:${a.aiStatus}`).join(',');
+  const cache = getDigestCache();
+  const cached = cache.get(cacheKey);
+  const now = Date.now();
+
+  if (!options.forceRefresh && cached && cached.key === signature && cached.expiresAt > now) {
+    return { ...cached.payload, cached: true };
+  }
+
+  const fallback = buildFallbackDigest(category, articles);
+  let output = fallback;
+  let source: 'ai' | 'fallback' = 'fallback';
+
+  if (articles.length > 0) {
+    try {
+      const provider = getMandatoryLlmProvider();
+      if (provider.kind === 'plan2api' && provider.generateNewsDigest) {
+        const items = articles.slice(0, 8).map((a) => ({
+          title: a.title,
+          summary: a.summary || a.excerpt,
+          category: a.category,
+          source: a.sourceLabel,
+        }));
+        const raw = await provider.generateNewsDigest({ category, items });
+        if (raw && raw.summary && raw.highlights.length === 3) {
+          output = raw;
+          source = 'ai';
+        }
+      }
+    } catch (err) {
+      console.error('[news] digest generation failed:', err);
+    }
+  }
+
+  const payload: Omit<NewsDigest, 'cached'> = {
+    summary: output.summary,
+    highlights: output.highlights,
+    category,
+    storyCount: listed.total,
+    aiCount: listed.meta.aiCount,
+    source,
+    generatedAt: new Date(now).toISOString(),
+  };
+
+  cache.set(cacheKey, { key: signature, expiresAt: now + 5 * 60_000, payload });
+  return { ...payload, cached: false };
+}
+
 /** Operator metrics for `/api/metrics` (in-memory state + one cheap aggregate query). */
 export async function getNewsMetrics(): Promise<{
   disabled: boolean;

@@ -1,5 +1,5 @@
 import Link from 'next/link';
-import { Radio } from 'lucide-react';
+import { Radio, SlidersHorizontal } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
 
 /** Top navigation for the portal pages (home + real live match pages). */
@@ -35,6 +35,16 @@ export function SiteHeader() {
             <Radio className="h-3.5 w-3.5" aria-hidden />
             <span className="hidden sm:inline">Match Centre</span>
             <span className="sm:hidden">Live</span>
+          </Link>
+          {/* Added button for invigilator / judge to configure as per their need */}
+          <Link
+            href="/admin"
+            title="Admin operator controls (for invigilator / judge to configure AI & cadence)"
+            aria-label="Open admin configuration panel"
+            className="inline-flex h-8 items-center gap-1.5 rounded-md border border-line bg-white px-2.5 text-[12px] font-semibold text-slate-700 transition-colors hover:border-slate-300 hover:bg-slate-50 hover:text-ink"
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden />
+            <span className="hidden sm:inline">Admin</span>
           </Link>
         </div>
       </div>

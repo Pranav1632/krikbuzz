@@ -37,6 +37,31 @@ export interface AskRouteOutput {
   params?: Record<string, string>;
 }
 
+export interface LiveInsightsInput {
+  snapshot: Record<string, unknown>;
+}
+
+export interface LiveInsightsOutput {
+  summary: string;
+  highlights: string[];
+  tacticalNote: string;
+}
+
+export interface LiveAskInput {
+  question: string;
+  snapshot: Record<string, unknown>;
+}
+
+export interface NewsDigestInput {
+  category: string | null;
+  items: Array<{ title: string; summary: string; category: string; source: string }>;
+}
+
+export interface NewsDigestOutput {
+  summary: string;
+  highlights: string[];
+}
+
 export interface LlmProvider {
   readonly kind: 'mock' | 'plan2api';
   /** One-line commentary candidate (validated by caller before use). */
@@ -51,4 +76,10 @@ export interface LlmProvider {
    * deterministic fallback analysis.
    */
   analyzeNews(input: NewsAnalysisInput): Promise<NewsAnalysisOutput | null>;
+  /** Grounded AI match summary + 3 highlights + tactical outlook for a real live match. */
+  generateLiveInsights?(input: LiveInsightsInput): Promise<LiveInsightsOutput | null>;
+  /** Grounded AI answer for a real live match question using only the match snapshot. */
+  answerLiveQuestion?(input: LiveAskInput): Promise<string | null>;
+  /** Grounded AI digest summarising the top cricket news stories. */
+  generateNewsDigest?(input: NewsDigestInput): Promise<NewsDigestOutput | null>;
 }

@@ -4,11 +4,16 @@ import type {
   AskRouteInput,
   AskRouteOutput,
   CommentaryInput,
+  LiveAskInput,
+  LiveInsightsInput,
+  LiveInsightsOutput,
   LlmProvider,
   ModerationInput,
   ModerationOutput,
   NewsAnalysisInput,
   NewsAnalysisOutput,
+  NewsDigestInput,
+  NewsDigestOutput,
   SummaryInput,
   SummaryOutput,
 } from './types';
@@ -169,7 +174,7 @@ export class Plan2ApiProvider implements LlmProvider {
       apiKey,
       baseURL: this.baseURL,
       maxRetries: 0, // latency budget is enforced per call below; callers fall back on failure
-      timeout: 20_000,
+      timeout: 45_000, // allow generous headroom for non-commentary AI calls
     });
   }
 
@@ -278,7 +283,7 @@ export class Plan2ApiProvider implements LlmProvider {
         'Use ONLY facts present in the JSON payload. Never mention any number, milestone, record, player or stat that is not in the payload. ' +
         'No hashtags, no URLs, no emojis. Return JSON {"line": "..."}.',
       prompt: JSON.stringify(payload),
-      timeoutMs: 10_000,
+      timeoutMs: 6_000, // per-ball commentary must stay fast; deterministic line already streamed
       maxOutputTokens: 120,
       temperature: 0.7,
     });
@@ -293,8 +298,8 @@ export class Plan2ApiProvider implements LlmProvider {
         'Never invent players, milestones, records or stats. No URLs, no markdown. ' +
         'Return JSON {"summary": string (max 350 chars), "highlights": [string, string, string]}.',
       prompt: JSON.stringify(input.facts),
-      timeoutMs: 15_000,
-      maxOutputTokens: 400,
+      timeoutMs: 35_000, // non-commentary AI: slower reasoning pass is acceptable
+      maxOutputTokens: 420,
       temperature: 0.4,
     });
     if (
@@ -313,7 +318,7 @@ export class Plan2ApiProvider implements LlmProvider {
     const result = await this.generateJson<{ blocked?: unknown; category?: unknown }>({
       systemInstruction: MODERATION_POLICY,
       prompt: JSON.stringify({ message: input.text }),
-      timeoutMs: 7000,
+      timeoutMs: 20_000,
       maxOutputTokens: 60,
       temperature: 0,
     });
@@ -340,7 +345,7 @@ export class Plan2ApiProvider implements LlmProvider {
         'Extract params only if clearly present: batter name, bowler name, over (0-based integer as string), innings (1 or 2 as string). ' +
         'Do NOT answer the question. Return JSON {"intent": string, "answerable": boolean, "batter": string, "bowler": string, "over": string, "innings": string}.',
       prompt: JSON.stringify({ question: input.question, intents: input.intents }),
-      timeoutMs: 8000,
+      timeoutMs: 25_000,
       maxOutputTokens: 120,
       temperature: 0,
     });
@@ -368,10 +373,88 @@ export class Plan2ApiProvider implements LlmProvider {
         'Return 2-5 short tags (teams, players, competitions) that appear in the payload. ' +
         'Return JSON {"summary": string, "category": string, "tags": [string]}.',
       prompt: JSON.stringify(input),
-      timeoutMs: 9000,
-      maxOutputTokens: 220,
+      timeoutMs: 30_000,
+      maxOutputTokens: 240,
       temperature: 0.2,
     });
     return validateNewsAnalysis(result, input);
+  }
+
+  async generateLiveInsights(input: LiveInsightsInput): Promise<LiveInsightsOutput | null> {
+    const result = await this.generateJson<{
+      summary?: unknown;
+      highlights?: unknown;
+      tacticalNote?: unknown;
+    }>({
+      systemInstruction:
+        'You are a sharp cricket analyst writing a grounded match briefing for a real live match. ' +
+        'Use ONLY facts and numbers present in the JSON payload. Every number you write MUST appear verbatim in the payload. ' +
+        'Never invent players, past records, weather, or future scores. No URLs, no markdown, no emojis. ' +
+        'Return JSON {"summary": string (max 380 chars), "highlights": [string, string, string] (each max 150 chars), "tacticalNote": string (max 220 chars)}.',
+      prompt: JSON.stringify(input.snapshot),
+      timeoutMs: 35_000,
+      maxOutputTokens: 520,
+      temperature: 0.35,
+    });
+    if (
+      !result ||
+      typeof result.summary !== 'string' ||
+      !Array.isArray(result.highlights) ||
+      result.highlights.length !== 3 ||
+      !result.highlights.every((h) => typeof h === 'string') ||
+      typeof result.tacticalNote !== 'string'
+    ) {
+      return null;
+    }
+    return {
+      summary: result.summary.trim(),
+      highlights: (result.highlights as string[]).map((h) => h.trim()),
+      tacticalNote: result.tacticalNote.trim(),
+    };
+  }
+
+  async answerLiveQuestion(input: LiveAskInput): Promise<string | null> {
+    const result = await this.generateJson<{ answer?: unknown }>({
+      systemInstruction:
+        'You answer a cricket fan question about THIS match using ONLY the JSON match snapshot provided. ' +
+        'Every number you write MUST appear verbatim in the JSON snapshot. ' +
+        'If the snapshot does not contain the answer (other matches, historical trivia, weather, future certainty), say so plainly without inventing numbers. ' +
+        'No URLs, no markdown. Keep it concise (max 380 chars). Return JSON {"answer": string}.',
+      prompt: JSON.stringify({ question: input.question, match: input.snapshot }),
+      timeoutMs: 30_000,
+      maxOutputTokens: 320,
+      temperature: 0.1,
+    });
+    return typeof result?.answer === 'string' && result.answer.trim() ? result.answer.trim() : null;
+  }
+
+  async generateNewsDigest(input: NewsDigestInput): Promise<NewsDigestOutput | null> {
+    const result = await this.generateJson<{
+      summary?: unknown;
+      highlights?: unknown;
+    }>({
+      systemInstruction:
+        'You are the chief editor of a cricket news desk. Write a crisp briefing summarising the provided headlines and summaries, ' +
+        'plus exactly 3 key takeaway bullets. Use ONLY facts present in the JSON payload. Never invent numbers, matches, or quotes. ' +
+        'No URLs, no markdown, no emojis. ' +
+        'Return JSON {"summary": string (max 340 chars), "highlights": [string, string, string] (each max 140 chars)}.',
+      prompt: JSON.stringify({ category: input.category ?? 'All', stories: input.items }),
+      timeoutMs: 30_000,
+      maxOutputTokens: 380,
+      temperature: 0.3,
+    });
+    if (
+      !result ||
+      typeof result.summary !== 'string' ||
+      !Array.isArray(result.highlights) ||
+      result.highlights.length !== 3 ||
+      !result.highlights.every((h) => typeof h === 'string')
+    ) {
+      return null;
+    }
+    return {
+      summary: result.summary.trim(),
+      highlights: (result.highlights as string[]).map((h) => h.trim()),
+    };
   }
 }
