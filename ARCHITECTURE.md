@@ -668,6 +668,45 @@ Known gaps for a public launch: no CDN/edge-level rate limiting, no refresh-toke
 
 ---
 
+### 14.3 Visual UML Architecture Diagrams
+
+```mermaid
+flowchart LR
+    Client["Client PWA<br/>(WS + SSE + Offline)"] --> Edge["Edge Proxy<br/>(Render / Caddy HTTPS)"]
+    Edge --> Web["Next.js 16 + Custom WS Server<br/>(SSR, REST, /ws, /api/live/stream, /admin)"]
+    Web --> Bus["EventBus<br/>(LocalBus / RedisBus)"]
+    Web --> Cache["SingleFlightCache<br/>(SWR + CircuitBreaker)"]
+    Web --> PG[("Postgres (Supabase)<br/>12 Tables")]
+    Bus -. "cluster" .-> Redis[("Redis<br/>Pub/Sub, L2, Lease, RL")]
+    Cache --> Cricbuzz["Cricbuzz / ESPN RSS"]
+    Web --> AI["Plan2API LLM<br/>(Ground-Validated)"]
+    Web --> Push["Web Push (VAPID)"]
+```
+
+```mermaid
+sequenceDiagram
+    participant C as Fan Client
+    participant W as WS Hub (/ws)
+    participant DB as Postgres
+    C->>W: Connect ?matchId=demo&since=lastSeq
+    W->>W: Join room & buffer live events
+    W->>DB: SELECT balls WHERE seq > lastSeq ORDER BY seq
+    W-->>C: hello + replayed balls (ascending)
+    W-->>C: Flush buffered live events (seq > lastReplayed)
+    Note over C,W: Exactly-once transition from replay to live
+```
+
+```mermaid
+stateDiagram-v2
+    [*] --> Open: Over not started
+    Open --> Locked: 1st delivery bowled
+    Open --> Submitted: POST /predictions (FOR SHARE + UNIQUE)
+    Submitted --> Scored: Over ends (10 / 3 / 0 pts)
+    Submitted --> Void: Innings ends early
+```
+
+---
+
 ## 14. Trade-offs, failure modes & roadmap
 
 ### 14.1 Key decisions
