@@ -11,6 +11,7 @@ export const NEWS_ARTICLES_KEPT = 300; // keep at least the latest N stories
 export const NEWS_ARTICLES_MAX_AGE_DAYS = 30; // ...or anything published/fetched within N days
 export const LIVE_COMPLETED_MAX_AGE_DAYS = 7; // completed upstream snapshots older than this go
 export const MODERATION_EVENTS_MAX_AGE_DAYS = 30; // moderation audit rows older than this go
+export const ANALYTICS_EVENTS_MAX_AGE_DAYS = 30; // user activity telemetry rows older than this go
 
 /**
  * Prunes global tables that grow with upstream feeds and traffic:
@@ -40,6 +41,11 @@ export async function runGlobalRetention(): Promise<void> {
     `DELETE FROM moderation_events
      WHERE created_at < now() - ($1::int * interval '1 day')`,
     [MODERATION_EVENTS_MAX_AGE_DAYS],
+  );
+  await query(
+    `DELETE FROM user_events
+     WHERE created_at < now() - ($1::int * interval '1 day')`,
+    [ANALYTICS_EVENTS_MAX_AGE_DAYS],
   );
 }
 

@@ -10,9 +10,11 @@ import type {
 } from './types';
 import type {
   LiveAskResponse,
+  LiveCommentaryAiResponse,
   LiveMatchDetailResponse,
   LiveMatchesResponse,
   LiveMatchInsightsResponse,
+  MatchLoveSummaryResponse,
   NewsCategoriesResponse,
   NewsDigestResponse,
   NewsListResponse,
@@ -264,6 +266,39 @@ export function askLiveMatchApi(id: string, question: string): Promise<LiveAskRe
   return request<LiveAskResponse>(`/api/live/matches/${encodeURIComponent(id)}/ask`, {
     method: 'POST',
     body: { question },
+  });
+}
+
+export function enhanceLiveCommentaryApi(
+  id: string,
+  token: string,
+): Promise<LiveCommentaryAiResponse> {
+  return request<LiveCommentaryAiResponse>(
+    `/api/live/matches/${encodeURIComponent(id)}/commentary-ai`,
+    { method: 'POST', token, body: {} },
+  );
+}
+
+export function getMatchLoves(token?: string | null): Promise<MatchLoveSummaryResponse> {
+  return request<MatchLoveSummaryResponse>('/api/analytics/love', { token });
+}
+
+export function toggleMatchLoveApi(input: {
+  matchId: string;
+  matchLabel?: string | null;
+  visitorId?: string | null;
+  country?: string | null;
+  token?: string | null;
+}): Promise<{ loved: boolean; count: number }> {
+  return request<{ loved: boolean; count: number }>('/api/analytics/love', {
+    method: 'POST',
+    token: input.token,
+    body: {
+      matchId: input.matchId,
+      matchLabel: input.matchLabel ?? null,
+      visitorId: input.visitorId ?? null,
+      country: input.country ?? null,
+    },
   });
 }
 

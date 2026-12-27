@@ -51,4 +51,8 @@ export class MockProvider implements LlmProvider {
   async generateNewsDigest(): Promise<null> {
     return null;
   }
+
+  async enhanceLiveCommentary(): Promise<null> {
+    return null;
+  }
 }

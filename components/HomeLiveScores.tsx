@@ -2,8 +2,18 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
-import { ChevronRight, RefreshCw } from 'lucide-react';
-import { getLiveMatches } from '@/lib/api';
+import { ChevronRight, Globe2, Heart, RefreshCw } from 'lucide-react';
+import { getLiveMatches, getMatchLoves, toggleMatchLoveApi } from '@/lib/api';
+import { COUNTRY_OPTIONS, countryAffinityScore, getCountryMeta } from '@/lib/country';
+import {
+  getPreferredCountry,
+  getVisitorId,
+  readLovedMatchesCookie,
+  readStoredAuthToken,
+  setPreferredCountry,
+  trackEvent,
+  writeLovedMatchesCookie,
+} from '@/lib/cookies';
 import type { LiveMatch, LiveMatchesResponse, LiveTeamRef } from '@/lib/portal-types';
 import { cn, formatOvers, formatStartIst, teamTone } from '@/lib/format';
 
@@ -63,24 +73,74 @@ function StatePill({ match }: { match: LiveMatch }) {
   );
 }
 
-function MatchRow({ match }: { match: LiveMatch }) {
+function MatchRow({
+  match,
+  loved,
+  loveCount,
+  isForCountry,
+  onToggleLove,
+}: {
+  match: LiveMatch;
+  loved: boolean;
+  loveCount: number;
+  isForCountry: boolean;
+  onToggleLove: (match: LiveMatch) => void;
+}) {
   const teams: LiveTeamRef[] = [match.team1, match.team2];
   const startIst = formatStartIst(match.startDate);
   const status = match.status?.trim() || (match.stateGroup === 'upcoming' && startIst ? `Starts ${startIst}` : match.state);
+  const matchLabel = `${match.team1.shortName} vs ${match.team2.shortName}`;
 
   return (
-    <li>
+    <li className="relative">
       <Link
         href={`/match/${match.id}`}
+        onClick={() =>
+          trackEvent({
+            eventType: 'match_click',
+            matchId: match.id,
+            matchLabel,
+            path: `/match/${match.id}`,
+          })
+        }
         className="group block px-4 py-3.5 transition-colors hover:bg-slate-50/80 sm:px-5"
         title={match.venue ? `${match.seriesName} · ${match.venue}` : match.seriesName}
       >
         <div className="flex items-center justify-between gap-3">
-          <p className="truncate text-[11px] font-medium text-slate-500">
-            {match.seriesName}
-            {match.matchDesc ? ` · ${match.matchDesc}` : ''}
+          <p className="flex min-w-0 items-center gap-1.5 truncate text-[11px] font-medium text-slate-500">
+            {isForCountry && (
+              <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-brand">
+                For you
+              </span>
+            )}
+            <span className="truncate">
+              {match.seriesName}
+              {match.matchDesc ? ` · ${match.matchDesc}` : ''}
+            </span>
           </p>
-          <StatePill match={match} />
+          <div className="flex shrink-0 items-center gap-2">
+            <button
+              type="button"
+              onClick={(e) => {
+                e.preventDefault();
+                e.stopPropagation();
+                onToggleLove(match);
+              }}
+              aria-pressed={loved}
+              aria-label={loved ? `Remove love for ${matchLabel}` : `Love ${matchLabel}`}
+              title={loved ? 'Loved match — click to remove' : 'Love this match'}
+              className={cn(
+                'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors',
+                loved
+                  ? 'border-red-200 bg-red-50 text-brand'
+                  : 'border-line bg-white text-slate-400 hover:border-red-200 hover:text-brand',
+              )}
+            >
+              <Heart className={cn('h-3 w-3', loved && 'fill-brand')} aria-hidden />
+              {loveCount > 0 && <span className="tabular-nums">{loveCount}</span>}
+            </button>
+            <StatePill match={match} />
+          </div>
         </div>
 
         <div className="mt-2.5 space-y-1.5">
@@ -153,10 +213,72 @@ function SkeletonRows() {
 export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
   const [data, setData] = useState<LiveMatchesResponse | null>(initial);
   const [tab, setTab] = useState<ScoreTab>('all');
+  const [country, setCountry] = useState<string>('ZZ');
+  const [loveCounts, setLoveCounts] = useState<Record<string, number>>({});
+  const [lovedIds, setLovedIds] = useState<Set<string>>(new Set());
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const aliveRef = useRef(true);
   const requestId = useRef(0);
+
+  useEffect(() => {
+    setCountry(getPreferredCountry());
+    setLovedIds(readLovedMatchesCookie());
+    const token = readStoredAuthToken();
+    void getMatchLoves(token)
+      .then((res) => {
+        if (!aliveRef.current) return;
+        setLoveCounts(res.counts);
+        if (res.lovedByMe.length > 0) {
+          const merged = new Set([...readLovedMatchesCookie(), ...res.lovedByMe]);
+          setLovedIds(merged);
+        }
+        if (getPreferredCountry() === 'ZZ' && res.detectedCountry && res.detectedCountry !== 'ZZ') {
+          setCountry(res.detectedCountry);
+        }
+      })
+      .catch(() => undefined);
+
+    const onCountry = (e: Event) => {
+      const code = (e as CustomEvent<string>).detail;
+      if (typeof code === 'string') setCountry(code);
+    };
+    window.addEventListener('kb-country-changed', onCountry);
+    return () => window.removeEventListener('kb-country-changed', onCountry);
+  }, []);
+
+  async function handleToggleLove(match: LiveMatch) {
+    const matchLabel = `${match.team1.shortName} vs ${match.team2.shortName}`;
+    const wasLoved = lovedIds.has(match.id);
+    const nextLoved = new Set(lovedIds);
+    if (wasLoved) nextLoved.delete(match.id);
+    else nextLoved.add(match.id);
+    setLovedIds(nextLoved);
+    writeLovedMatchesCookie(nextLoved);
+    setLoveCounts((prev) => ({
+      ...prev,
+      [match.id]: Math.max(0, (prev[match.id] ?? 0) + (wasLoved ? -1 : 1)),
+    }));
+    try {
+      const res = await toggleMatchLoveApi({
+        matchId: match.id,
+        matchLabel,
+        visitorId: getVisitorId(),
+        country,
+        token: readStoredAuthToken(),
+      });
+      setLoveCounts((prev) => ({ ...prev, [match.id]: res.count }));
+      setLovedIds((prev) => {
+        const s = new Set(prev);
+        if (res.loved) s.add(match.id);
+        else s.delete(match.id);
+        writeLovedMatchesCookie(s);
+        return s;
+      });
+    } catch {
+      // keep optimistic state if network blips
+    }
+  }
 
   const refresh = useCallback(async (quiet = false) => {
     const id = ++requestId.current;
@@ -252,10 +374,22 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
   );
 
   const visible = useMemo(() => {
-    if (tab === 'all') return matches;
-    if (tab === 'live') return matches.filter((m) => m.stateGroup === 'live' || m.stateGroup === 'break');
-    return matches.filter((m) => m.stateGroup === tab);
-  }, [matches, tab]);
+    const filtered =
+      tab === 'all'
+        ? matches
+        : tab === 'live'
+          ? matches.filter((m) => m.stateGroup === 'live' || m.stateGroup === 'break')
+          : matches.filter((m) => m.stateGroup === tab);
+    if (country === 'ZZ') return filtered;
+    // Stable sort boosting matches matching the visitor's country to the top.
+    return [...filtered].sort((a, b) => {
+      const scoreA = countryAffinityScore(`${a.seriesName} ${a.team1.name} ${a.team1.shortName} ${a.team2.name} ${a.team2.shortName}`, country);
+      const scoreB = countryAffinityScore(`${b.seriesName} ${b.team1.name} ${b.team1.shortName} ${b.team2.name} ${b.team2.shortName}`, country);
+      return scoreB - scoreA;
+    });
+  }, [country, matches, tab]);
+
+  const activeCountryMeta = getCountryMeta(country);
 
   const tabs: Array<{ key: ScoreTab; label: string; count: number }> = [
     { key: 'all', label: 'All', count: counts.all },
@@ -284,32 +418,54 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
         </button>
       </div>
 
-      <div className="mt-3 flex items-center gap-1 border-b border-line" role="tablist" aria-label="Filter matches">
-        {tabs.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            role="tab"
-            aria-selected={tab === item.key}
-            onClick={() => setTab(item.key)}
-            className={cn(
-              '-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-[12.5px] font-semibold transition-colors sm:px-3',
-              tab === item.key
-                ? 'border-brand text-brand'
-                : 'border-transparent text-slate-500 hover:text-ink',
-            )}
-          >
-            {item.label}
-            <span
+      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-b border-line">
+        <div className="flex items-center gap-1" role="tablist" aria-label="Filter matches">
+          {tabs.map((item) => (
+            <button
+              key={item.key}
+              type="button"
+              role="tab"
+              aria-selected={tab === item.key}
+              onClick={() => setTab(item.key)}
               className={cn(
-                'rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums',
-                tab === item.key ? 'bg-brand-soft text-brand' : 'bg-slate-100 text-slate-500',
+                '-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-[12.5px] font-semibold transition-colors sm:px-3',
+                tab === item.key
+                  ? 'border-brand text-brand'
+                  : 'border-transparent text-slate-500 hover:text-ink',
               )}
             >
-              {item.count}
-            </span>
-          </button>
-        ))}
+              {item.label}
+              <span
+                className={cn(
+                  'rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums',
+                  tab === item.key ? 'bg-brand-soft text-brand' : 'bg-slate-100 text-slate-500',
+                )}
+              >
+                {item.count}
+              </span>
+            </button>
+          ))}
+        </div>
+
+        <label className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600">
+          <Globe2 className="h-3.5 w-3.5 text-slate-400" aria-hidden />
+          <span className="sr-only">Country feed preference</span>
+          <select
+            value={country}
+            onChange={(e) => {
+              const code = setPreferredCountry(e.target.value);
+              setCountry(code);
+            }}
+            className="bg-transparent text-[11px] font-semibold text-ink focus:outline-none"
+          >
+            <option value="ZZ">Global feed</option>
+            {COUNTRY_OPTIONS.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.flag} {opt.name}
+              </option>
+            ))}
+          </select>
+        </label>
       </div>
 
       <div className="mt-3 overflow-hidden rounded-lg border border-line bg-white shadow-sm">
@@ -337,7 +493,20 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
         ) : (
           <ul className={cn('divide-y divide-line transition-opacity', refreshing && 'opacity-70')}>
             {visible.map((match) => (
-              <MatchRow key={match.id} match={match} />
+              <MatchRow
+                key={match.id}
+                match={match}
+                loved={lovedIds.has(match.id)}
+                loveCount={loveCounts[match.id] ?? 0}
+                isForCountry={
+                  country !== 'ZZ' &&
+                  countryAffinityScore(
+                    `${match.seriesName} ${match.team1.name} ${match.team1.shortName} ${match.team2.name} ${match.team2.shortName}`,
+                    country,
+                  ) > 0
+                }
+                onToggleLove={(m) => void handleToggleLove(m)}
+              />
             ))}
           </ul>
         )}
@@ -345,6 +514,14 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
 
       <p className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11px] text-slate-400">
         <span>Source: Cricbuzz</span>
+        {country !== 'ZZ' && (
+          <>
+            <span aria-hidden>·</span>
+            <span className="font-medium text-slate-500">
+              Personalized for {activeCountryMeta.flag} {activeCountryMeta.name}
+            </span>
+          </>
+        )}
         <span aria-hidden>·</span>
         <span>auto-refreshes every few seconds</span>
         {data?.meta.cache === 'snapshot' && (

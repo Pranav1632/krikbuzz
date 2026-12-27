@@ -173,4 +173,35 @@ CREATE TABLE IF NOT EXISTS news_articles (
 CREATE INDEX IF NOT EXISTS news_articles_category_idx ON news_articles (category, published_at DESC);
 CREATE INDEX IF NOT EXISTS news_articles_published_idx ON news_articles (published_at DESC NULLS LAST);
 CREATE INDEX IF NOT EXISTS news_articles_status_idx ON news_articles (ai_status, published_at DESC NULLS LAST);
+
+-- First-party analytics & operator monitoring (respects cookie consent on anonymous events).
+CREATE TABLE IF NOT EXISTS user_events (
+  id bigserial PRIMARY KEY,
+  visitor_id text,
+  user_id uuid REFERENCES users(id) ON DELETE SET NULL,
+  event_type text NOT NULL,
+  match_id text,
+  match_label text,
+  country text NOT NULL DEFAULT 'ZZ',
+  path text,
+  user_agent text,
+  created_at timestamptz NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS user_events_created_idx ON user_events (created_at DESC);
+CREATE INDEX IF NOT EXISTS user_events_type_match_idx ON user_events (event_type, match_id);
+CREATE INDEX IF NOT EXISTS user_events_country_idx ON user_events (country);
+CREATE INDEX IF NOT EXISTS user_events_user_idx ON user_events (user_id, created_at DESC);
+
+-- Tracks which matches visitors love (heart toggle), keyed by anonymous visitor_id or user:<id>.
+CREATE TABLE IF NOT EXISTS match_loves (
+  visitor_id text NOT NULL,
+  match_id text NOT NULL,
+  match_label text,
+  country text NOT NULL DEFAULT 'ZZ',
+  created_at timestamptz NOT NULL DEFAULT now(),
+  PRIMARY KEY (visitor_id, match_id)
+);
+
+CREATE INDEX IF NOT EXISTS match_loves_match_idx ON match_loves (match_id);
 `;

@@ -938,3 +938,88 @@ export async function askLiveMatch(id: string, question: string): Promise<LiveAs
     source: 'tools',
   };
 }
+
+// ── Optional Sign-In AI Commentary Upgrade for Real Live Matches ──────────────────────────
+
+export interface LiveCommentaryAiResponse {
+  matchId: string;
+  matchLabel: string;
+  enhanced: Record<string, { text: string; source: 'ai' | 'fallback' }>;
+  source: 'ai' | 'fallback';
+  cached: boolean;
+}
+
+const globalForCommAi = globalThis as unknown as {
+  __kbLiveCommAiCache?: Map<string, { key: string; expiresAt: number; payload: Omit<LiveCommentaryAiResponse, 'cached'> }>;
+};
+
+function getCommAiCache() {
+  if (!globalForCommAi.__kbLiveCommAiCache) {
+    globalForCommAi.__kbLiveCommAiCache = new Map();
+  }
+  return globalForCommAi.__kbLiveCommAiCache;
+}
+
+export async function enhanceLiveMatchCommentary(id: string): Promise<LiveCommentaryAiResponse> {
+  const { match } = await getLiveMatchDetail(id);
+  const matchLabel = `${match.team1.shortName} vs ${match.team2.shortName}`;
+  const targets = match.commentary
+    .filter((c) => c.type === 'commentary' && c.text.trim().length > 0)
+    .slice(0, 6);
+
+  const key = targets.map((t) => t.key).join('|');
+  const cache = getCommAiCache();
+  const cached = cache.get(match.id);
+  const now = Date.now();
+  if (cached && cached.key === key && cached.expiresAt > now) {
+    return { ...cached.payload, cached: true };
+  }
+
+  const enhanced: Record<string, { text: string; source: 'ai' | 'fallback' }> = {};
+  for (const t of targets) {
+    const prefix = t.isWicket ? 'BIG WICKET — ' : t.isBoundary ? 'BOUNDARY — ' : '';
+    enhanced[t.key] = { text: `${prefix}${t.text.trim()}`, source: 'fallback' };
+  }
+  let overallSource: 'ai' | 'fallback' = 'fallback';
+
+  if (targets.length > 0) {
+    try {
+      const provider = getMandatoryLlmProvider();
+      if (provider.kind === 'plan2api' && provider.enhanceLiveCommentary) {
+        const raw = await provider.enhanceLiveCommentary({
+          matchLabel,
+          lines: targets.map((t) => ({
+            key: t.key,
+            text: t.text,
+            isWicket: t.isWicket,
+            isBoundary: t.isBoundary,
+          })),
+        });
+        if (raw && raw.lines.length > 0) {
+          let accepted = 0;
+          for (const out of raw.lines) {
+            const orig = targets.find((t) => t.key === out.key);
+            if (!orig) continue;
+            const allowed = numberSetFromValues([orig.text, orig.over, orig.ball, orig.ballMetric, match.scores]);
+            if (isGroundedText(out.text, allowed, { maxLength: 220 })) {
+              enhanced[out.key] = { text: out.text, source: 'ai' };
+              accepted += 1;
+            }
+          }
+          if (accepted > 0) overallSource = 'ai';
+        }
+      }
+    } catch (err) {
+      console.error('[live-ai] commentary enhancement failed:', err);
+    }
+  }
+
+  const payload: Omit<LiveCommentaryAiResponse, 'cached'> = {
+    matchId: match.id,
+    matchLabel,
+    enhanced,
+    source: overallSource,
+  };
+  cache.set(match.id, { key, expiresAt: now + 120_000, payload });
+  return { ...payload, cached: false };
+}

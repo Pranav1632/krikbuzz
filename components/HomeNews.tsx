@@ -3,6 +3,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Newspaper, RefreshCw, Sparkles } from 'lucide-react';
 import { getNews, getNewsCategories, getNewsDigest } from '@/lib/api';
+import { countryAffinityScore, getCountryMeta } from '@/lib/country';
+import { getPreferredCountry, trackEvent } from '@/lib/cookies';
 import {
   NEWS_CATEGORY_NAMES,
   type NewsArticle,
@@ -105,6 +107,7 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
   const [categories, setCategories] = useState<NewsCategoriesResponse | null>(initialCategories);
   const [category, setCategory] = useState<string>(initial?.category ?? ALL);
   const [loading, setLoading] = useState(false);
+  const [country, setCountry] = useState<string>('ZZ');
   const [digest, setDigest] = useState<NewsDigestResponse | null>(null);
   const [digestLoading, setDigestLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -151,6 +154,12 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
 
   useEffect(() => {
     aliveRef.current = true;
+    setCountry(getPreferredCountry());
+    const onCountry = (e: Event) => {
+      const code = (e as CustomEvent<string>).detail;
+      if (typeof code === 'string') setCountry(code);
+    };
+    window.addEventListener('kb-country-changed', onCountry);
     if (!initial) void load(ALL);
     void loadDigest(initial?.category ?? ALL);
     const timer = setInterval(() => {
@@ -163,6 +172,7 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
     return () => {
       aliveRef.current = false;
       clearInterval(timer);
+      window.removeEventListener('kb-country-changed', onCountry);
       document.removeEventListener('visibilitychange', onVisible);
     };
   }, [initial, load, loadDigest]);
@@ -191,7 +201,16 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
     void loadDigest(name);
   }
 
-  const articles = payload?.articles ?? [];
+  const articles = useMemo(() => {
+    const list = payload?.articles ?? [];
+    if (country === 'ZZ') return list;
+    return [...list].sort((a, b) => {
+      const sa = countryAffinityScore(`${a.title} ${a.summary} ${a.tags.join(' ')}`, country);
+      const sb = countryAffinityScore(`${b.title} ${b.summary} ${b.tags.join(' ')}`, country);
+      return sb - sa;
+    });
+  }, [country, payload]);
+  const countryMeta = getCountryMeta(country);
   const lead = articles[0] ?? null;
   const rest = articles.slice(1);
   const totalForView = payload?.total ?? 0;
@@ -375,7 +394,13 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
                   {lead.storyType ? <span className="text-slate-400"> · {lead.storyType}</span> : null}
                 </p>
                 <h3 className="mt-1.5 text-[20px] font-bold leading-snug tracking-tight text-ink sm:text-[22px]">
-                  <a href={lead.url} target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-brand">
+                  <a
+                    href={lead.url}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    onClick={() => trackEvent({ eventType: 'news_click', matchLabel: lead.title.slice(0, 120) })}
+                    className="transition-colors hover:text-brand"
+                  >
                     {lead.title}
                   </a>
                 </h3>
@@ -398,7 +423,13 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
                         {article.storyType ? <span className="text-slate-400"> · {article.storyType}</span> : null}
                       </p>
                       <h3 className="mt-1 text-[14.5px] font-semibold leading-snug text-ink">
-                        <a href={article.url} target="_blank" rel="noopener noreferrer" className="transition-colors hover:text-brand">
+                        <a
+                          href={article.url}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          onClick={() => trackEvent({ eventType: 'news_click', matchLabel: article.title.slice(0, 120) })}
+                          className="transition-colors hover:text-brand"
+                        >
                           {article.title}
                         </a>
                       </h3>
@@ -418,7 +449,9 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
             <span>
               Showing {articles.length}
               {totalForView > articles.length ? ` of ${totalForView}` : ''} {isFiltered ? `${category} ` : ''}
-              {totalForView === 1 && articles.length === 1 ? 'story' : 'stories'} · summaries by the Krikbuzz news desk
+              {totalForView === 1 && articles.length === 1 ? 'story' : 'stories'}
+              {country !== 'ZZ' ? ` · prioritized for ${countryMeta.flag} ${countryMeta.name}` : ''}
+              {' · '}summaries by the Krikbuzz news desk
             </span>
             <span>Headlines open the original report · refreshed {formatFetched(fetchedAtIso)}</span>
           </div>

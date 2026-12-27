@@ -9,12 +9,16 @@ import {
   Activity,
   ArrowLeft,
   Cpu,
+  Globe2,
+  Heart,
   LogOut,
+  MousePointerClick,
   Pause,
   Play,
   RefreshCw,
   ShieldCheck,
   Sparkles,
+  Users,
   Zap,
 } from 'lucide-react';
 
@@ -53,6 +57,47 @@ interface AdminStatusResponse {
   };
 }
 
+interface AdminAnalyticsSnapshot {
+  users: {
+    total: number;
+    fans: number;
+    admins: number;
+    signups24h: number;
+    logins24h: number;
+    logins7d: number;
+    recentUsers: Array<{
+      id: string;
+      name: string;
+      emailMasked: string;
+      role: string;
+      createdAt: string;
+      loginCount: number;
+      lastLoginAt: string | null;
+    }>;
+  };
+  activity: {
+    activeVisitors24h: number;
+    events24h: number;
+    totalClicks: number;
+    totalLoves: number;
+    aiCommentaryActivations: number;
+  };
+  topClickedMatches: Array<{ matchId: string; label: string; clicks: number; loves: number }>;
+  topLovedMatches: Array<{ matchId: string; label: string; loves: number }>;
+  countries: Array<{ code: string; name: string; flag: string; events: number; uniqueVisitors: number; pct: number }>;
+  recentEvents: Array<{
+    id: number;
+    eventType: string;
+    actor: string;
+    country: string;
+    countryFlag: string;
+    matchId: string | null;
+    matchLabel: string | null;
+    path: string | null;
+    createdAt: string;
+  }>;
+}
+
 const CADENCE_PRESETS = [
   { label: '2s (Contract)', ms: 2000 },
   { label: '5s', ms: 5000 },
@@ -63,6 +108,8 @@ const CADENCE_PRESETS = [
 
 export function AdminConsole() {
   const [status, setStatus] = useState<AdminStatusResponse | null>(null);
+  const [analytics, setAnalytics] = useState<AdminAnalyticsSnapshot | null>(null);
+  const [analyticsLoading, setAnalyticsLoading] = useState(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
@@ -78,15 +125,32 @@ export function AdminConsole() {
     }, 4000);
   };
 
+  const loadAnalytics = useCallback(async () => {
+    setAnalyticsLoading(true);
+    try {
+      const res = await fetch('/api/admin/analytics', { cache: 'no-store' });
+      if (res.ok) {
+        const data = (await res.json()) as { ok: boolean; analytics: AdminAnalyticsSnapshot };
+        if (data.ok && data.analytics) setAnalytics(data.analytics);
+      }
+    } catch {
+      // leave previous snapshot visible
+    } finally {
+      setAnalyticsLoading(false);
+    }
+  }, []);
+
   const loadStatus = useCallback(async () => {
     try {
       const res = await fetch('/api/admin/status', { cache: 'no-store' });
       const data = (await res.json()) as AdminStatusResponse;
       if (res.status === 401) {
         setStatus({ authenticated: false });
+        setAnalytics(null);
       } else if (res.ok) {
         setStatus(data);
         if (data.controls) setCustomMs(String(data.controls.simTargetMs));
+        void loadAnalytics();
       } else {
         setStatus({ authenticated: false });
       }
@@ -95,7 +159,7 @@ export function AdminConsole() {
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [loadAnalytics]);
 
   useEffect(() => {
     void loadStatus();
@@ -557,6 +621,243 @@ export function AdminConsole() {
             fallback {s.news.counts.fallbackCount} · pending {s.news.counts.pending}
           </p>
         </div>
+      </section>
+
+      {/* User & Match Monitoring Dashboard */}
+      <section className="mt-6 space-y-5 border-t border-line pt-6">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 className="flex items-center gap-2 text-base font-bold text-ink">
+              <Users className="h-4 w-4 text-brand" aria-hidden />
+              User Activity, Countries &amp; Match Popularity
+            </h2>
+            <p className="text-xs text-slate-500">
+              Live telemetry from Postgres (`user_events` + `match_loves` + `users`). Cookie consent honored for anonymous visitor tracking.
+            </p>
+          </div>
+          <button
+            type="button"
+            disabled={analyticsLoading}
+            onClick={() => void loadAnalytics()}
+            className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white px-3 py-1.5 text-xs font-semibold text-slate-700 hover:border-slate-300 disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${analyticsLoading ? 'animate-spin' : ''}`} aria-hidden />
+            Refresh Analytics
+          </button>
+        </div>
+
+        {!analytics ? (
+          <div className="rounded-lg border border-line bg-white p-6 text-center text-xs text-slate-500">
+            Loading user &amp; match telemetry…
+          </div>
+        ) : (
+          <>
+            {/* KPI Row */}
+            <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-5">
+              <div className="rounded-lg border border-line bg-white p-3.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Users</p>
+                <p className="mt-1 font-mono text-xl font-bold tabular-nums text-ink">{analytics.users.total}</p>
+                <p className="text-[11px] text-slate-500">
+                  {analytics.users.fans} fans · {analytics.users.admins} admin · +{analytics.users.signups24h} 24h
+                </p>
+              </div>
+              <div className="rounded-lg border border-line bg-white p-3.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Logins</p>
+                <p className="mt-1 font-mono text-xl font-bold tabular-nums text-ink">{analytics.users.logins24h}</p>
+                <p className="text-[11px] text-slate-500">last 24h · {analytics.users.logins7d} in 7d</p>
+              </div>
+              <div className="rounded-lg border border-line bg-white p-3.5">
+                <p className="text-[10px] font-bold uppercase tracking-wider text-slate-400">Active Visitors</p>
+                <p className="mt-1 font-mono text-xl font-bold tabular-nums text-ink">
+                  {analytics.activity.activeVisitors24h}
+                </p>
+                <p className="text-[11px] text-slate-500">{analytics.activity.events24h} events (24h)</p>
+              </div>
+              <div className="rounded-lg border border-line bg-white p-3.5">
+                <p className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <MousePointerClick className="h-3 w-3" /> Clicks / Loves
+                </p>
+                <p className="mt-1 font-mono text-xl font-bold tabular-nums text-ink">
+                  {analytics.activity.totalClicks} / {analytics.activity.totalLoves}
+                </p>
+                <p className="text-[11px] text-slate-500">match clicks · hearts</p>
+              </div>
+              <div className="rounded-lg border border-line bg-white p-3.5">
+                <p className="flex items-center gap-1 text-[10px] font-bold uppercase tracking-wider text-slate-400">
+                  <Sparkles className="h-3 w-3" /> AI Comm Opt-ins
+                </p>
+                <p className="mt-1 font-mono text-xl font-bold tabular-nums text-ink">
+                  {analytics.activity.aiCommentaryActivations}
+                </p>
+                <p className="text-[11px] text-slate-500">signed-in activations</p>
+              </div>
+            </div>
+
+            {/* Most Clicked + Most Loved + Countries */}
+            <div className="grid gap-4 lg:grid-cols-3">
+              <div className="rounded-lg border border-line bg-white p-4 shadow-sm">
+                <h3 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                  <MousePointerClick className="h-4 w-4 text-brand" />
+                  Most Clicked Matches
+                </h3>
+                {analytics.topClickedMatches.length === 0 ? (
+                  <p className="mt-3 text-xs text-slate-400">No match clicks recorded yet.</p>
+                ) : (
+                  <ul className="mt-3 space-y-2">
+                    {analytics.topClickedMatches.map((m) => (
+                      <li key={m.matchId} className="flex items-center justify-between gap-2 text-xs">
+                        <Link href={`/match/${m.matchId}`} className="truncate font-semibold text-ink hover:text-brand">
+                          {m.label}
+                        </Link>
+                        <span className="shrink-0 font-mono text-[11px] tabular-nums text-slate-600">
+                          {m.clicks} clicks · {m.loves} ♥
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="rounded-lg border border-line bg-white p-4 shadow-sm">
+                <h3 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                  <Heart className="h-4 w-4 text-brand" />
+                  Most Loved Matches
+                </h3>
+                {analytics.topLovedMatches.length === 0 ? (
+                  <p className="mt-3 text-xs text-slate-400">No loved matches yet.</p>
+                ) : (
+                  <ul className="mt-3 space-y-2">
+                    {analytics.topLovedMatches.map((m) => (
+                      <li key={m.matchId} className="flex items-center justify-between gap-2 text-xs">
+                        <Link href={`/match/${m.matchId}`} className="truncate font-semibold text-ink hover:text-brand">
+                          {m.label}
+                        </Link>
+                        <span className="shrink-0 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 font-mono text-[10.5px] font-bold tabular-nums text-brand">
+                          ♥ {m.loves}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+
+              <div className="rounded-lg border border-line bg-white p-4 shadow-sm">
+                <h3 className="flex items-center gap-1.5 text-sm font-bold text-ink">
+                  <Globe2 className="h-4 w-4 text-brand" />
+                  Audience by Country
+                </h3>
+                {analytics.countries.length === 0 ? (
+                  <p className="mt-3 text-xs text-slate-400">No country data yet.</p>
+                ) : (
+                  <ul className="mt-3 space-y-2.5">
+                    {analytics.countries.map((co) => (
+                      <li key={co.code}>
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-semibold text-ink">
+                            {co.flag} {co.name}
+                          </span>
+                          <span className="font-mono text-[11px] tabular-nums text-slate-600">
+                            {co.uniqueVisitors} users · {co.pct}%
+                          </span>
+                        </div>
+                        <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-100">
+                          <div className="h-full rounded-full bg-brand" style={{ width: `${Math.max(4, co.pct)}%` }} />
+                        </div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            </div>
+
+            {/* Users & Recent Activity */}
+            <div className="grid gap-4 lg:grid-cols-2">
+              <div className="overflow-hidden rounded-lg border border-line bg-white shadow-sm">
+                <div className="border-b border-line bg-slate-50 px-4 py-2.5">
+                  <h3 className="text-sm font-bold text-ink">Registered Users &amp; Logins</h3>
+                </div>
+                <div className="kb-scroll overflow-x-auto">
+                  <table className="w-full min-w-[420px] text-left text-xs">
+                    <thead>
+                      <tr className="border-b border-line text-[10px] uppercase tracking-wider text-slate-400">
+                        <th className="px-4 py-2 font-bold">User</th>
+                        <th className="px-2 py-2 font-bold">Role</th>
+                        <th className="px-2 py-2 text-right font-bold">Logins</th>
+                        <th className="px-4 py-2 text-right font-bold">Last Login</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {analytics.users.recentUsers.map((u) => (
+                        <tr key={u.id}>
+                          <td className="px-4 py-2">
+                            <p className="font-semibold text-ink">{u.name}</p>
+                            <p className="font-mono text-[10.5px] text-slate-400">{u.emailMasked}</p>
+                          </td>
+                          <td className="px-2 py-2">
+                            <span
+                              className={`rounded-full px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                u.role === 'admin'
+                                  ? 'bg-amber-50 text-amber-800 border border-amber-200'
+                                  : 'bg-slate-100 text-slate-600'
+                              }`}
+                            >
+                              {u.role}
+                            </span>
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono tabular-nums text-slate-700">
+                            {u.loginCount}
+                          </td>
+                          <td className="px-4 py-2 text-right font-mono text-[10.5px] text-slate-500">
+                            {u.lastLoginAt
+                              ? new Date(u.lastLoginAt).toLocaleString('en-IN', {
+                                  month: 'short',
+                                  day: 'numeric',
+                                  hour: '2-digit',
+                                  minute: '2-digit',
+                                })
+                              : 'Never'}
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <div className="overflow-hidden rounded-lg border border-line bg-white shadow-sm">
+                <div className="border-b border-line bg-slate-50 px-4 py-2.5">
+                  <h3 className="text-sm font-bold text-ink">Recent User Activity</h3>
+                </div>
+                <ul className="max-h-72 divide-y divide-slate-100 overflow-y-auto px-4 py-1 text-xs">
+                  {analytics.recentEvents.length === 0 ? (
+                    <li className="py-6 text-center text-slate-400">No activity events yet.</li>
+                  ) : (
+                    analytics.recentEvents.map((ev) => (
+                      <li key={ev.id} className="flex items-center justify-between gap-2 py-2">
+                        <div className="min-w-0">
+                          <span className="mr-1.5 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-700">
+                            {ev.eventType}
+                          </span>
+                          <span className="font-semibold text-ink">{ev.actor}</span>
+                          {ev.matchLabel && (
+                            <span className="ml-1 text-slate-500">· {ev.matchLabel}</span>
+                          )}
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] text-slate-400">
+                          {ev.countryFlag}{' '}
+                          {new Date(ev.createdAt).toLocaleTimeString('en-IN', {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </li>
+                    ))
+                  )}
+                </ul>
+              </div>
+            </div>
+          </>
+        )}
       </section>
     </div>
   );

@@ -1,6 +1,7 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
 import { PwaProvider } from '@/components/PwaProvider';
+import { CookieConsent } from '@/components/CookieConsent';
 import './globals.css';
 
 function resolveMetadataBase(): URL | undefined {
@@ -60,6 +61,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
     <html lang="en">
       <body className="min-h-dvh bg-white font-sans text-ink antialiased">
         <PwaProvider>{children}</PwaProvider>
+        <CookieConsent />
       </body>
     </html>
   );

@@ -5,6 +5,8 @@ import type {
   AskRouteOutput,
   CommentaryInput,
   LiveAskInput,
+  LiveCommentaryEnhanceInput,
+  LiveCommentaryEnhanceOutput,
   LiveInsightsInput,
   LiveInsightsOutput,
   LlmProvider,
@@ -456,5 +458,37 @@ export class Plan2ApiProvider implements LlmProvider {
       summary: result.summary.trim(),
       highlights: (result.highlights as string[]).map((h) => h.trim()),
     };
+  }
+
+  async enhanceLiveCommentary(
+    input: LiveCommentaryEnhanceInput,
+  ): Promise<LiveCommentaryEnhanceOutput | null> {
+    const result = await this.generateJson<{ lines?: unknown }>({
+      systemInstruction:
+        'You are a crisp cricket commentator enhancing real ball-by-ball lines with vivid, punchy tone. ' +
+        'For EACH item in the input array, rewrite it into one concise commentary line (max 160 chars) using ONLY facts and numbers present in that item. ' +
+        'Do NOT invent any numbers, speeds, milestones, or players. Preserve each exact "key". ' +
+        'No URLs, no markdown, no emojis. Return JSON {"lines": [{"key": string, "text": string}]}.',
+      prompt: JSON.stringify({ match: input.matchLabel, items: input.lines }),
+      timeoutMs: 14_000, // keep commentary snappy
+      maxOutputTokens: 480,
+      temperature: 0.65,
+    });
+    if (!result || !Array.isArray(result.lines)) return null;
+    const valid: Array<{ key: string; text: string }> = [];
+    for (const item of result.lines) {
+      if (
+        item &&
+        typeof item === 'object' &&
+        typeof (item as { key?: unknown }).key === 'string' &&
+        typeof (item as { text?: unknown }).text === 'string'
+      ) {
+        valid.push({
+          key: (item as { key: string }).key,
+          text: (item as { text: string }).text.trim(),
+        });
+      }
+    }
+    return valid.length > 0 ? { lines: valid } : null;
   }
 }

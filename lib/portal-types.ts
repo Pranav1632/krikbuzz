@@ -329,3 +329,17 @@ export interface LiveAskResponse {
   latencyMs: number;
   source: 'tools' | 'ai' | 'fallback';
 }
+
+export interface LiveCommentaryAiResponse {
+  matchId: string;
+  matchLabel: string;
+  enhanced: Record<string, { text: string; source: 'ai' | 'fallback' }>;
+  source: 'ai' | 'fallback';
+  cached: boolean;
+}
+
+export interface MatchLoveSummaryResponse {
+  counts: Record<string, number>;
+  lovedByMe: string[];
+  detectedCountry: string;
+}

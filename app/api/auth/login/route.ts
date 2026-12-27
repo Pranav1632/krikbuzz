@@ -1,5 +1,6 @@
 import { findUserByEmail, hashPassword, signToken, toPublicUser, verifyPassword } from '@/server/auth';
 import { ApiError, getClientIp, handle, json, readJsonBody } from '@/server/http';
+import { detectRequestCountry, getRequestVisitorId, recordUserEvent } from '@/server/services/analyticsService';
 import { checkLoginRateLimit, rateLimitError } from '@/server/services/rateLimit';
 import { loginSchema } from '@/server/validation';
 
@@ -35,6 +36,14 @@ export async function POST(req: Request): Promise<Response> {
     }
     const user = toPublicUser(row);
     const token = await signToken(user);
+    void recordUserEvent({
+      visitorId: getRequestVisitorId(req),
+      userId: user.id,
+      eventType: 'login',
+      country: detectRequestCountry(req),
+      path: '/api/auth/login',
+      userAgent: req.headers.get('user-agent'),
+    });
     return json({ token, user });
   });
 }

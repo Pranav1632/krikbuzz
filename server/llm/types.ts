@@ -62,6 +62,15 @@ export interface NewsDigestOutput {
   highlights: string[];
 }
 
+export interface LiveCommentaryEnhanceInput {
+  matchLabel: string;
+  lines: Array<{ key: string; text: string; isWicket: boolean; isBoundary: boolean }>;
+}
+
+export interface LiveCommentaryEnhanceOutput {
+  lines: Array<{ key: string; text: string }>;
+}
+
 export interface LlmProvider {
   readonly kind: 'mock' | 'plan2api';
   /** One-line commentary candidate (validated by caller before use). */
@@ -82,4 +91,6 @@ export interface LlmProvider {
   answerLiveQuestion?(input: LiveAskInput): Promise<string | null>;
   /** Grounded AI digest summarising the top cricket news stories. */
   generateNewsDigest?(input: NewsDigestInput): Promise<NewsDigestOutput | null>;
+  /** Optional batch rewrite adding vivid grounded AI commentary to recent live match lines. */
+  enhanceLiveCommentary?(input: LiveCommentaryEnhanceInput): Promise<LiveCommentaryEnhanceOutput | null>;
 }
