@@ -2,6 +2,20 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { isFeedPollerWorker } from '../server/config';
 import { query } from '../server/db';
 import { SingleFlightCache } from '../server/live/cache';
+import {
+  buildAdminPanelSetCookie,
+  createAdminPanelCookieValue,
+  readAdminPanelSession,
+  verifyAdminPanelCredentials,
+} from '../server/adminPanelAuth';
+import {
+  getRuntimeLlmMode,
+  getRuntimeSimTargetMs,
+  isSimulatorPaused,
+  setRuntimeLlmMode,
+  setRuntimeSimTargetMs,
+  setSimulatorPaused,
+} from '../server/runtimeControls';
 import { resolveKeepAliveConfig } from '../server/services/keepAlive';
 import { checkBlocklist } from '../server/services/moderation';
 import { isDuplicateTitle, requeueFallbackNews } from '../server/services/newsService';
@@ -169,5 +183,44 @@ describe('resolveKeepAliveConfig', () => {
       KEEP_ALIVE_INTERVAL_MS: '180000',
     });
     expect(custom.intervalMs).toBe(180_000);
+  });
+});
+
+describe('admin panel auth & runtimeControls', () => {
+  it('verifies env credentials and signs/verifies HttpOnly session cookies', () => {
+    process.env.ADMIN_PANEL_USERNAME = 'pranav1632';
+    process.env.ADMIN_PANEL_PASSWORD = 'TestPanelPassword123!';
+
+    expect(verifyAdminPanelCredentials('pranav1632', 'TestPanelPassword123!')).toBe(true);
+    expect(verifyAdminPanelCredentials('pranav1632', 'wrong')).toBe(false);
+    expect(verifyAdminPanelCredentials('other', 'TestPanelPassword123!')).toBe(false);
+
+    const value = createAdminPanelCookieValue('pranav1632');
+    const cookieHeader = buildAdminPanelSetCookie(value).split(';')[0];
+    const okReq = new Request('http://localhost:3000/api/admin/status', {
+      headers: { cookie: cookieHeader },
+    });
+    expect(readAdminPanelSession(okReq)).toEqual({ username: 'pranav1632' });
+
+    const tamperedReq = new Request('http://localhost:3000/api/admin/status', {
+      headers: { cookie: `${cookieHeader}tampered` },
+    });
+    expect(readAdminPanelSession(tamperedReq)).toBeNull();
+  });
+
+  it('overrides LLM mode, cadence, and pause state cleanly and resets to env', () => {
+    setRuntimeLlmMode('mock');
+    expect(getRuntimeLlmMode()).toBe('mock');
+    setRuntimeSimTargetMs(60_000);
+    expect(getRuntimeSimTargetMs()).toBe(60_000);
+    setRuntimeSimTargetMs(2000);
+    expect(getRuntimeSimTargetMs()).toBe(2000);
+    setSimulatorPaused(true);
+    expect(isSimulatorPaused()).toBe(true);
+
+    setRuntimeLlmMode(null);
+    setRuntimeSimTargetMs(null);
+    setSimulatorPaused(false);
+    expect(isSimulatorPaused()).toBe(false);
   });
 });

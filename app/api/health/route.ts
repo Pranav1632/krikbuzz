@@ -1,5 +1,5 @@
-import { getSimTargetMs } from '@/server/config';
 import { handle, json } from '@/server/http';
+import { getRuntimeSimTargetMs } from '@/server/runtimeControls';
 import { isLiveDisabled } from '@/server/services/liveService';
 import { isNewsDisabled } from '@/server/services/newsService';
 
@@ -16,7 +16,7 @@ export async function GET(): Promise<Response> {
     json({
       status: 'ok',
       time: new Date().toISOString(),
-      simTargetMs: getSimTargetMs(),
+      simTargetMs: getRuntimeSimTargetMs(),
       live: !isLiveDisabled(),
       news: !isNewsDisabled(),
     }),

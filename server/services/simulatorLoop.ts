@@ -13,6 +13,7 @@
 import { randomUUID } from 'node:crypto';
 import { getSimTargetMs } from '../config';
 import { getRedis, waitForRedisReady } from '../redis';
+import { getRuntimeSimTargetMs, isSimulatorPaused, onSimulatorControlChange } from '../runtimeControls';
 import { simulateNextBall } from './ballService';
 import { getLastBallCreatedAt } from './matchService';
 import { DEMO_MATCH_ID } from './seed';
@@ -114,6 +115,7 @@ export function startSimulatorLoop(options: SimulatorLoopOptions = {}): Simulato
 
   async function runTick(): Promise<boolean> {
     if (stopped) return false;
+    if (isSimulatorPaused()) return false;
     if (useLease) await renewLease();
     if (!leader) return false;
     try {
@@ -152,12 +154,27 @@ export function startSimulatorLoop(options: SimulatorLoopOptions = {}): Simulato
       console.error('[sim] startup freshness check failed:', err);
     }
 
-    let nextTickAt = Date.now() + (firstTickImmediate ? 0 : targetMs);
+    let nextTickAt = Date.now() + (firstTickImmediate ? 0 : getRuntimeSimTargetMs());
+    let wakeAbort = new AbortController();
+    const offControl = onSimulatorControlChange(() => {
+      nextTickAt = Date.now();
+      wakeAbort.abort();
+    });
+    const combinedAbort = (): AbortSignal => {
+      if (wakeAbort.signal.aborted) wakeAbort = new AbortController();
+      return AbortSignal.any([abort.signal, wakeAbort.signal]);
+    };
     try {
       while (!stopped) {
+        const currentTargetMs = options.targetMs ?? getRuntimeSimTargetMs();
+        if (isSimulatorPaused()) {
+          await sleep(1000, combinedAbort());
+          continue;
+        }
         const wait = nextTickAt - Date.now();
-        if (wait > 0) await sleep(wait, abort.signal);
+        if (wait > 0) await sleep(wait, combinedAbort());
         if (stopped) break;
+        if (isSimulatorPaused()) continue;
 
         const tickStart = Date.now();
         const ok = await runTick();
@@ -165,18 +182,19 @@ export function startSimulatorLoop(options: SimulatorLoopOptions = {}): Simulato
 
         if (ok) {
           // Work-time compensated schedule; never drift more than one interval.
-          nextTickAt += targetMs;
-          if (nextTickAt < finished) nextTickAt = finished + Math.min(targetMs, 1200);
+          nextTickAt += currentTargetMs;
+          if (nextTickAt < finished) nextTickAt = finished + Math.min(currentTargetMs, 1200);
         } else if (useLease && !leader) {
           // Follower: poll often so failover is fast after the lease expires.
           const retryAt = Math.min(tickStart + 500, Date.now() + 500);
           nextTickAt = retryAt;
         } else {
           // Error backoff, bounded by the configured cadence.
-          nextTickAt = Math.min(finished + ERROR_BACKOFF_MS, finished + targetMs);
+          nextTickAt = Math.min(finished + ERROR_BACKOFF_MS, finished + currentTargetMs);
         }
       }
     } finally {
+      offControl();
       if (leaseTimer) clearInterval(leaseTimer);
       if (useLease && redis && redis.status === 'ready') {
         // Best-effort release only if we still own the lease.
