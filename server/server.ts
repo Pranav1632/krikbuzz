@@ -19,6 +19,7 @@ import { getHub } from './ws/hub';
 import { seedDatabase } from './services/seed';
 import { startSimulatorLoop, type SimulatorLoopHandle } from './services/simulatorLoop';
 import { startLivePoller, type LiveRuntimeHandle } from './services/liveService';
+import { startKeepAlive, type KeepAliveHandle } from './services/keepAlive';
 import { startNewsPoller, type NewsPollerHandle } from './services/newsService';
 
 async function withRetry<T>(label: string, fn: () => Promise<T>, attempts = 20): Promise<T> {
@@ -107,6 +108,9 @@ async function main(): Promise<void> {
     `[server] Krikbuzz Live ready · ${dev ? 'development' : 'production'} · ${instanceRole} · pid ${process.pid} · http://${hostname}:${port} · ws://${hostname}:${port}/ws?matchId=demo`,
   );
 
+  // Self-ping PUBLIC_URL/api/health every 4 min in prod (worker #0 / single process) to keep PaaS free tiers warm.
+  const keepAlive: KeepAliveHandle | null = feedPollerWorker ? startKeepAlive() : null;
+
   let closing = false;
   const shutdown = async (signal: string): Promise<void> => {
     if (closing) return;
@@ -115,6 +119,7 @@ async function main(): Promise<void> {
     const force = setTimeout(() => process.exit(0), 5000);
     force.unref();
     try {
+      keepAlive?.stop();
       livePoller?.stop();
       newsPoller?.stop();
       await simulator.stop();

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { isFeedPollerWorker } from '../server/config';
 import { query } from '../server/db';
 import { SingleFlightCache } from '../server/live/cache';
+import { resolveKeepAliveConfig } from '../server/services/keepAlive';
 import { checkBlocklist } from '../server/services/moderation';
 import { isDuplicateTitle, requeueFallbackNews } from '../server/services/newsService';
 import { checkRateLimit, resetMemoryRateLimits } from '../server/services/rateLimit';
@@ -134,5 +135,39 @@ describe('runGlobalRetention', () => {
       await query(`DELETE FROM live_matches WHERE id IN ('test-old-done', 'test-fresh-done', 'test-old-live')`);
       await query(`DELETE FROM moderation_events WHERE match_id = 'demo' AND source = 'blocklist'`);
     }
+  });
+});
+
+describe('resolveKeepAliveConfig', () => {
+  it('auto-enables in production for HTTPS PUBLIC_URL at 4 min interval and respects opt-out', () => {
+    const prod = resolveKeepAliveConfig({
+      NODE_ENV: 'production',
+      PUBLIC_URL: 'https://krikbuzz-aqtn.onrender.com',
+    });
+    expect(prod).toEqual({
+      enabled: true,
+      url: 'https://krikbuzz-aqtn.onrender.com/api/health',
+      intervalMs: 240_000,
+    });
+
+    const disabled = resolveKeepAliveConfig({
+      NODE_ENV: 'production',
+      PUBLIC_URL: 'https://krikbuzz-aqtn.onrender.com',
+      KEEP_ALIVE_ENABLED: 'false',
+    });
+    expect(disabled.enabled).toBe(false);
+
+    const dev = resolveKeepAliveConfig({
+      NODE_ENV: 'development',
+      PUBLIC_URL: 'http://localhost:3000',
+    });
+    expect(dev.enabled).toBe(false);
+
+    const custom = resolveKeepAliveConfig({
+      NODE_ENV: 'production',
+      PUBLIC_URL: 'https://krikbuzz-aqtn.onrender.com',
+      KEEP_ALIVE_INTERVAL_MS: '180000',
+    });
+    expect(custom.intervalMs).toBe(180_000);
   });
 });
