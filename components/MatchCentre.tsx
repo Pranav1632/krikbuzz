@@ -1,7 +1,18 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { AlertTriangle, CheckCircle2, Info, RefreshCw } from 'lucide-react';
+import {
+  AlertTriangle,
+  BarChart3,
+  Bot,
+  CheckCircle2,
+  FileText,
+  Info,
+  MessageCircle,
+  RefreshCw,
+  Target,
+  Trophy,
+} from 'lucide-react';
 import { ApiClientError, getMe, getMyPredictions, simulateBall, type AuthResponse } from '@/lib/api';
 import type { AuthState, MyPrediction } from '@/lib/types';
 import { useMatchStream, type StreamInitial } from '@/hooks/useMatchStream';
@@ -73,6 +84,7 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
 
   const [auth, setAuth] = useState<AuthState | null>(null);
   const [authOpen, setAuthOpen] = useState(false);
+  const [activeTab, setActiveTab] = useState<'feed' | 'ask' | 'predict' | 'leaderboard' | 'chat' | 'summaries'>('feed');
   const [myPredictions, setMyPredictions] = useState<MyPrediction[]>([]);
   const [mineVersion, setMineVersion] = useState(0);
   const [simulating, setSimulating] = useState(false);
@@ -227,27 +239,94 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
         {offline && (
           <OfflineBanner matchId={matchId} lastSeq={match.lastSeq} restored={restoredFromSnapshot} />
         )}
-        <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start lg:gap-5">
-          <div className="lg:col-span-12">
-            <Scoreboard match={match} balls={balls} />
-          </div>
+        <div className="space-y-4">
+          <Scoreboard match={match} balls={balls} />
 
-          {/* Left column on desktop; on mobile children join the single-column order */}
-          <div className="contents lg:col-span-7 lg:flex lg:flex-col lg:gap-5">
-            <div className="order-2">
-              <BallFeed balls={balls} match={match} />
+          {/* Clean tab bar for demo Match Centre features */}
+          <nav
+            aria-label="Match centre sections"
+            className="kb-surface overflow-hidden"
+          >
+            <div
+              className="kb-scroll flex items-center gap-1 overflow-x-auto border-b border-line px-2 sm:px-3"
+              role="tablist"
+              aria-label="Demo match panels"
+            >
+              {(
+                [
+                  { key: 'feed', label: 'Ball Feed', icon: BarChart3, count: balls.filter((b) => b.cycle === match.cycle).length, dot: false },
+                  { key: 'ask', label: 'Ask the Match', icon: Bot, count: null, dot: false },
+                  { key: 'predict', label: 'Predict', icon: Target, count: null, dot: match.prediction.open },
+                  { key: 'leaderboard', label: 'Leaderboard', icon: Trophy, count: null, dot: false },
+                  { key: 'chat', label: 'Fan Chat', icon: MessageCircle, count: chat.length, dot: false },
+                  { key: 'summaries', label: 'Summaries', icon: FileText, count: summaries.length, dot: false },
+                ] as const
+              ).map(({ key, label, icon: Icon, count, dot }) => {
+                const selected = activeTab === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => setActiveTab(key)}
+                    className={cn(
+                      '-mb-px inline-flex shrink-0 items-center gap-2 border-b-2 px-3.5 py-3 text-[14px] font-semibold transition-colors',
+                      selected
+                        ? 'border-brand text-brand'
+                        : 'border-transparent text-slate-600 hover:text-ink',
+                    )}
+                  >
+                    <Icon className="h-4 w-4 shrink-0" aria-hidden />
+                    <span>{label}</span>
+                    {dot && (
+                      <span
+                        className="kb-pulse h-2 w-2 rounded-full bg-turf"
+                        title="Prediction window open"
+                        aria-label="open"
+                      />
+                    )}
+                    {count !== null && count > 0 && (
+                      <span
+                        className={cn(
+                          'rounded-full px-2 py-0.5 text-[11px] font-bold tabular-nums',
+                          selected ? 'bg-brand-soft text-brand' : 'bg-paper text-slate-600',
+                        )}
+                      >
+                        {count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
             </div>
-            <div className="order-6">
-              <Summaries summaries={summaries} ping={summaryPing} />
-            </div>
-          </div>
+          </nav>
 
-          {/* Right column on desktop — Ask the match sits at the top for fast access */}
-          <div className="contents lg:col-span-5 lg:flex lg:flex-col lg:gap-5">
-            <div className="order-1">
-              <AskPanel matchId={matchId} offline={offline} />
-            </div>
-            <div className="order-2">
+          {/* Active tab panel */}
+          <div className="min-w-0">
+            {activeTab === 'feed' && (
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12 lg:items-start">
+                <div className="lg:col-span-8">
+                  <BallFeed balls={balls} match={match} />
+                </div>
+                <div className="space-y-5 lg:col-span-4">
+                  <PredictionPanel
+                    match={match}
+                    auth={auth}
+                    myPredictions={myPredictions}
+                    lastResult={lastResult}
+                    offline={offline}
+                    onNeedAuth={openAuth}
+                    onPredictionCreated={handlePredictionCreated}
+                    onLockedRefresh={handleLockedRefresh}
+                    onRefreshMine={handleRefreshMine}
+                    onResultDismiss={dismissResult}
+                  />
+                </div>
+              </div>
+            )}
+            {activeTab === 'ask' && <AskPanel matchId={matchId} offline={offline} />}
+            {activeTab === 'predict' && (
               <PredictionPanel
                 match={match}
                 auth={auth}
@@ -260,11 +339,11 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
                 onRefreshMine={handleRefreshMine}
                 onResultDismiss={dismissResult}
               />
-            </div>
-            <div className="order-4">
+            )}
+            {activeTab === 'leaderboard' && (
               <Leaderboard matchId={matchId} auth={auth} version={leaderboardVersion} onNeedAuth={openAuth} />
-            </div>
-            <div className="order-5">
+            )}
+            {activeTab === 'chat' && (
               <ChatPanel
                 matchId={matchId}
                 messages={chat}
@@ -273,7 +352,8 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
                 onNeedAuth={openAuth}
                 onLocalMessage={pushLocalChat}
               />
-            </div>
+            )}
+            {activeTab === 'summaries' && <Summaries summaries={summaries} ping={summaryPing} />}
           </div>
         </div>
 
