@@ -4,6 +4,7 @@ import { useEffect, useRef, useState } from 'react';
 import { AlertCircle, Eye, EyeOff, Loader2, Lock, Mail, ShieldCheck, User, X } from 'lucide-react';
 import { ApiClientError, login, signup, type AuthResponse } from '@/lib/api';
 import { cn } from '@/lib/format';
+import { GoogleSignInButton } from './GoogleSignInButton';
 
 interface AuthModalProps {
   open: boolean;
@@ -251,6 +252,16 @@ export function AuthModal({ open, onClose, onAuthenticated }: AuthModalProps) {
               {loading ? (mode === 'login' ? 'Signing in…' : 'Creating account…') : mode === 'login' ? 'Sign in' : 'Create fan account'}
             </button>
           </form>
+
+          <GoogleSignInButton
+            mode={mode}
+            disabled={loading}
+            onAuthenticated={(auth) => {
+              onAuthenticated(auth);
+              setPassword('');
+            }}
+            onError={(msg) => setError(msg)}
+          />
 
           <p className="mt-4 flex items-start gap-1.5 border-t border-line pt-3 text-[11px] leading-relaxed text-slate-500">
             <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0 text-slate-400" aria-hidden />

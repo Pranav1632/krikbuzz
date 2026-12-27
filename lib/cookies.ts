@@ -7,7 +7,7 @@ export const COOKIE_CONSENT = 'kb_consent';
 export const COOKIE_VISITOR = 'kb_vid';
 export const COOKIE_COUNTRY = 'kb_country';
 export const COOKIE_LOVED = 'kb_loved_matches';
-export const AUTH_STORAGE_KEY = 'krikbuzz.auth';
+export const AUTH_STORAGE_KEY = 'krikbuzz.auth.v1';
 
 const MAX_AGE_SEC = 180 * 24 * 60 * 60; // 180 days
 

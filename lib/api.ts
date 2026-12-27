@@ -118,6 +118,31 @@ export function login(input: { email: string; password: string }): Promise<AuthR
   return request<AuthResponse>('/api/auth/login', { method: 'POST', body: input });
 }
 
+export function getGoogleAuthConfig(): Promise<{
+  enabled: boolean;
+  mode: 'google' | 'supabase' | 'none';
+  clientId: string | null;
+  supabaseUrl: string | null;
+}> {
+  return request('/api/auth/google/config');
+}
+
+export function loginWithGoogle(idToken: string): Promise<AuthResponse & { isNewUser?: boolean }> {
+  return request<AuthResponse & { isNewUser?: boolean }>('/api/auth/google', {
+    method: 'POST',
+    body: { idToken },
+  });
+}
+
+export function loginWithSupabaseToken(
+  accessToken: string,
+): Promise<AuthResponse & { isNewUser?: boolean }> {
+  return request<AuthResponse & { isNewUser?: boolean }>('/api/auth/supabase', {
+    method: 'POST',
+    body: { accessToken },
+  });
+}
+
 export async function getMe(token: string): Promise<AuthUser> {
   const res = await request<{ user: AuthUser }>('/api/auth/me', { token });
   return res.user;

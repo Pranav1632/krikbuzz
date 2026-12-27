@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Plus_Jakarta_Sans, Space_Grotesk } from 'next/font/google';
 import { PwaProvider } from '@/components/PwaProvider';
 import { CookieConsent } from '@/components/CookieConsent';
+import { SupabaseHashCatcher } from '@/components/SupabaseHashCatcher';
 import './globals.css';
 
 const sans = Plus_Jakarta_Sans({
@@ -75,6 +76,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
   return (
     <html lang="en" className={`${sans.variable} ${display.variable}`}>
       <body className="min-h-dvh bg-paper font-sans text-[15px] leading-relaxed text-ink antialiased sm:text-[15.5px]">
+        <SupabaseHashCatcher />
         <PwaProvider>{children}</PwaProvider>
         <CookieConsent />
       </body>

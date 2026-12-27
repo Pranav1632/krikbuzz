@@ -29,6 +29,14 @@ export const loginSchema = z.object({
   password: z.string({ error: 'Password is required.' }).min(1, { error: 'Password is required.' }),
 });
 
+export const googleAuthSchema = z.object({
+  idToken: z.string({ error: 'Google ID token is required.' }).trim().min(20, { error: 'Invalid Google token.' }).max(4096),
+});
+
+export const supabaseAuthSchema = z.object({
+  accessToken: z.string({ error: 'Supabase access token is required.' }).trim().min(20, { error: 'Invalid Supabase token.' }).max(4096),
+});
+
 export const predictionSchema = z.object({
   innings: z
     .number({ error: 'innings must be 1 or 2.' })
