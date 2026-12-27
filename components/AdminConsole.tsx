@@ -341,7 +341,7 @@ export function AdminConsole() {
           <div className="flex items-center justify-between gap-2">
             <h2 className="flex items-center gap-2 text-sm font-bold text-ink">
               <Sparkles className="h-4 w-4 text-brand" />
-              AI Mode (Quota Control)
+              Ball Commentary AI Mode
             </h2>
             <span
               className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase ${
@@ -350,11 +350,14 @@ export function AdminConsole() {
                   : 'border border-slate-200 bg-slate-100 text-slate-600'
               }`}
             >
-              {c.llmMode === 'plan2api' ? 'Live AI' : 'Mock (Paused)'}
+              {c.llmMode === 'plan2api' ? 'Ball AI Live' : 'Ball AI Paused'}
             </span>
           </div>
           <p className="mt-2 text-xs leading-relaxed text-slate-500">
-            Model: <code className="font-mono text-slate-700">{c.plan2ApiModel}</code> · Key present:{' '}
+            Controls <span className="font-semibold text-ink">per-ball commentary only</span> to save quota.
+            Innings summaries, news desk, Ask routing &amp; moderation always use{' '}
+            <code className="font-mono text-slate-700">{c.plan2ApiModel}</code> when a key is set.
+            Key present:{' '}
             <span className={c.hasPlan2ApiKey ? 'font-semibold text-emerald-700' : 'font-semibold text-red-600'}>
               {c.hasPlan2ApiKey ? 'Yes' : 'No'}
             </span>
@@ -510,7 +513,7 @@ export function AdminConsole() {
           </button>
           <button
             type="button"
-            disabled={busy !== null || c.llmMode !== 'plan2api'}
+            disabled={busy !== null || !c.hasPlan2ApiKey}
             onClick={() => void runAction('requeue_news')}
             className="rounded-md border border-line bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-slate-300 disabled:opacity-50"
           >

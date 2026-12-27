@@ -3,14 +3,24 @@ import { Plan2ApiProvider } from './plan2api';
 import type { LlmProvider } from './types';
 import { getRuntimeLlmMode } from '../runtimeControls';
 
-const globalForLlm = globalThis as unknown as { __kbLlm?: LlmProvider; __kbLlmWarned?: boolean };
+const globalForLlm = globalThis as unknown as {
+  __kbLlm?: LlmProvider;
+  __kbMandatoryLlm?: LlmProvider;
+  __kbPlan2Api?: Plan2ApiProvider;
+  __kbLlmWarned?: boolean;
+};
+
+function getSharedPlan2Api(key: string): Plan2ApiProvider {
+  if (!globalForLlm.__kbPlan2Api) {
+    globalForLlm.__kbPlan2Api = new Plan2ApiProvider(key);
+  }
+  return globalForLlm.__kbPlan2Api;
+}
 
 /**
- * LLM_MODE (can also be toggled live from the /admin operator panel):
- *  - "plan2api": use Plan2API (OpenAI-compatible gateway, gemini/gemini-4-hydrogen-xhigh)
- *                when PLAN2API_KEY is set; falls back to mock if the key is absent
- *  - unset with PLAN2API_KEY set: auto-selects plan2api
- *  - "mock" / unset with no key: deterministic templates only (offline dev + tests)
+ * Per-ball commentary provider (controlled live by /admin toggle & LLM_MODE).
+ * Keeping per-ball calls behind this toggle preserves API quota while other features
+ * (innings summaries, news desk, moderation, Ask routing) stay AI-enabled.
  */
 export function getLlmProvider(): LlmProvider {
   if (globalForLlm.__kbLlm) return globalForLlm.__kbLlm;
@@ -20,7 +30,7 @@ export function getLlmProvider(): LlmProvider {
   const wantsPlan2Api = effectiveMode === 'plan2api';
   let provider: LlmProvider;
   if (wantsPlan2Api && key.length > 0) {
-    provider = new Plan2ApiProvider(key);
+    provider = getSharedPlan2Api(key);
   } else {
     if ((rawMode === 'plan2api' || (rawMode === '' && wantsPlan2Api)) && !globalForLlm.__kbLlmWarned) {
       globalForLlm.__kbLlmWarned = true;
@@ -32,6 +42,24 @@ export function getLlmProvider(): LlmProvider {
   return provider;
 }
 
+/**
+ * Mandatory real-AI provider for non-per-ball features:
+ * innings summaries, news desk analysis, chat moderation layer 2, and Ask intent routing.
+ * Ignores the /admin per-ball mock toggle whenever PLAN2API_KEY is configured (tests stay mock).
+ */
+export function getMandatoryLlmProvider(): LlmProvider {
+  if (globalForLlm.__kbMandatoryLlm) return globalForLlm.__kbMandatoryLlm;
+  const key = (process.env.PLAN2API_KEY ?? '').trim();
+  const provider: LlmProvider =
+    key.length > 0 && process.env.NODE_ENV !== 'test'
+      ? getSharedPlan2Api(key)
+      : new MockProvider();
+  globalForLlm.__kbMandatoryLlm = provider;
+  return provider;
+}
+
 export function resetLlmProvider(): void {
   globalForLlm.__kbLlm = undefined;
+  globalForLlm.__kbMandatoryLlm = undefined;
+  globalForLlm.__kbPlan2Api = undefined;
 }

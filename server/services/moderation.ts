@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { query } from '../db';
-import { getLlmProvider } from '../llm/provider';
+import { getMandatoryLlmProvider } from '../llm/provider';
 
 export type ModerationCategory = 'hate' | 'abuse' | 'threat' | 'sexual' | 'spam';
 
@@ -148,7 +148,7 @@ export async function moderateChatMessage(input: {
     return { blocked: true, category: layer1.category, source: 'blocklist' };
   }
 
-  const provider = getLlmProvider();
+  const provider = getMandatoryLlmProvider();
   if (provider.kind === 'plan2api') {
     const normalized = normalizeForWords(text);
     const key = cacheKey(normalized);

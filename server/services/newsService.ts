@@ -11,7 +11,7 @@
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../db';
 import { ApiError } from '../http';
-import { getLlmProvider } from '../llm/provider';
+import { getMandatoryLlmProvider } from '../llm/provider';
 import {
   NEWS_CATEGORIES,
   fallbackNewsAnalysis,
@@ -459,7 +459,7 @@ async function saveAnalysis(
 
 async function analyzeOne(row: NewsRow, model: string | null): Promise<NewsAiStatus> {
   const input = analysisInputOf(row);
-  const provider = getLlmProvider();
+  const provider = getMandatoryLlmProvider();
   if (provider.kind === 'mock') {
     const fallback = fallbackNewsAnalysis(input);
     await saveAnalysis(row.id, fallback, 'fallback', 'fallback');
@@ -507,7 +507,7 @@ async function claimPendingNewsTx(client: PoolClient, limit: number): Promise<Ne
  * NEWS_RETRY_FALLBACK=true). Runs once per process boot.
  */
 export async function requeueFallbackNews(): Promise<number> {
-  const provider = getLlmProvider();
+  const provider = getMandatoryLlmProvider();
   if (provider.kind === 'mock') return 0;
   const res = await query(
     `UPDATE news_articles
@@ -536,7 +536,7 @@ export async function analyzePendingNews(limit: number): Promise<number> {
     }
     if (rows.length === 0) return 0;
 
-    const provider = getLlmProvider();
+    const provider = getMandatoryLlmProvider();
     const model =
       provider.kind === 'plan2api'
         ? (process.env.PLAN2API_MODEL ?? 'plan2api').trim() || 'plan2api'
@@ -597,7 +597,7 @@ export async function refreshNews(options: { analyzeLimit?: number } = {}): Prom
     if (
       !runtime.fallbackRequeued &&
       (process.env.NEWS_RETRY_FALLBACK ?? '').trim().toLowerCase() === 'true' &&
-      getLlmProvider().kind !== 'mock'
+      getMandatoryLlmProvider().kind !== 'mock'
     ) {
       runtime.fallbackRequeued = true;
       try {

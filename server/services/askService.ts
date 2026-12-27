@@ -9,7 +9,7 @@ import {
   predictionWindow,
 } from '../domain/cricket';
 import { ApiError } from '../http';
-import { getLlmProvider } from '../llm/provider';
+import { getMandatoryLlmProvider } from '../llm/provider';
 import { isGroundedText, numberSetFromValues } from '../llm/validators';
 import type { WireBall } from './ballMapper';
 import { getLastBalls, getMatchRow } from './matchService';
@@ -730,7 +730,7 @@ async function runTool(route: Route, facts: AskFacts): Promise<{ built: BuiltAns
 }
 
 async function classifyWithLlm(question: string): Promise<Route | null> {
-  const provider = getLlmProvider();
+  const provider = getMandatoryLlmProvider();
   if (provider.kind !== 'plan2api') return null;
   const result = await provider.classifyAsk({ question, intents: [...ALLOWED_INTENTS] });
   if (!result || !result.answerable) return null;

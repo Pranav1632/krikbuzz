@@ -1,7 +1,7 @@
 import { getBus } from '../bus';
 import { query } from '../db';
 import type { InningsFacts } from '../domain/cricket';
-import { getLlmProvider } from '../llm/provider';
+import { getMandatoryLlmProvider } from '../llm/provider';
 import { fallbackSummary } from '../llm/templates';
 import { allowedNumbersForFacts, isGroundedText } from '../llm/validators';
 
@@ -86,7 +86,7 @@ export async function processSummaryJob(input: {
   let source: 'ai' | 'fallback' = 'fallback';
 
   try {
-    const provider = getLlmProvider();
+    const provider = getMandatoryLlmProvider();
     if (provider.kind === 'plan2api') {
       const raw = await provider.generateSummary({ facts });
       if (raw) {

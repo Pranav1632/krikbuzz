@@ -6,7 +6,8 @@ import type { WireBall } from '@/server/services/ballMapper';
 import type { LlmProvider } from '@/server/llm/types';
 import { MockProvider } from '@/server/llm/mock';
 import { Plan2ApiProvider } from '@/server/llm/plan2api';
-import { getLlmProvider, resetLlmProvider } from '@/server/llm/provider';
+import { getLlmProvider, getMandatoryLlmProvider, resetLlmProvider } from '@/server/llm/provider';
+import { setRuntimeLlmMode } from '@/server/runtimeControls';
 import { fallbackSummary } from '@/server/llm/templates';
 import {
   allowedNumbersForBall,
@@ -316,6 +317,7 @@ describe('LLM provider selection + mock provider', () => {
     delete process.env.PLAN2API_REASONING_EFFORT;
     delete process.env.PLAN2API_MAX_CONCURRENCY;
     delete (globalThis as Record<string, unknown>).__kbLlm;
+    setRuntimeLlmMode(null);
     resetLlmProvider();
   });
 
@@ -379,6 +381,39 @@ describe('LLM provider selection + mock provider', () => {
     expect(new Plan2ApiProvider('k', { maxConcurrency: 0 }).maxConcurrency).toBe(1);
     process.env.PLAN2API_MAX_CONCURRENCY = 'lots';
     expect(new Plan2ApiProvider('k').maxConcurrency).toBe(3);
+  });
+
+  it('keeps mandatory AI on plan2api even when /admin or LLM_MODE pauses per-ball commentary', () => {
+    const prevEnv = process.env.NODE_ENV;
+    try {
+      // Stays mock during tests even with a key present.
+      process.env.PLAN2API_KEY = 'test-plan2api-key';
+      resetLlmProvider();
+      expect(getMandatoryLlmProvider().kind).toBe('mock');
+
+      // Outside test mode, mandatory AI ignores LLM_MODE=mock and /admin override.
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      process.env.LLM_MODE = 'mock';
+      setRuntimeLlmMode('mock');
+      resetLlmProvider();
+
+      expect(getLlmProvider().kind).toBe('mock');
+      const mandatory = getMandatoryLlmProvider();
+      expect(mandatory.kind).toBe('plan2api');
+
+      // When per-ball commentary is also live, both share the same Plan2ApiProvider pool.
+      setRuntimeLlmMode('plan2api');
+      expect(getLlmProvider()).toBe(mandatory);
+
+      // Without a key, mandatory AI cleanly degrades to mock.
+      process.env.PLAN2API_KEY = '';
+      resetLlmProvider();
+      expect(getMandatoryLlmProvider().kind).toBe('mock');
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevEnv;
+      setRuntimeLlmMode(null);
+      resetLlmProvider();
+    }
   });
 
   it('refusal text is a plain grounded sentence with no digits', () => {
