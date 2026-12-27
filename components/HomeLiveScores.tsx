@@ -43,8 +43,8 @@ function statusTone(group: LiveMatch['stateGroup']): string {
 function StatePill({ match }: { match: LiveMatch }) {
   if (match.stateGroup === 'live') {
     return (
-      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-red-200 bg-red-50 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-brand">
-        <span className="kb-pulse h-1.5 w-1.5 rounded-full bg-brand" aria-hidden />
+      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-red-200 bg-brand-soft px-2.5 py-0.5 text-[11.5px] font-bold text-brand">
+        <span className="kb-pulse h-2 w-2 rounded-full bg-brand" aria-hidden />
         Live
       </span>
     );
@@ -60,12 +60,12 @@ function StatePill({ match }: { match: LiveMatch }) {
   return (
     <span
       className={cn(
-        'shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide',
+        'shrink-0 rounded-full border px-2.5 py-0.5 text-[11.5px] font-bold',
         match.stateGroup === 'break'
-          ? 'border-amber-200 bg-amber-50 text-amber-700'
+          ? 'border-amber-200 bg-amber-50 text-amber-800'
           : match.stateGroup === 'completed'
-            ? 'border-slate-200 bg-slate-100 text-slate-600'
-            : 'border-slate-200 bg-white text-slate-500',
+            ? 'border-turf/20 bg-turf-soft text-turf'
+            : 'border-line bg-white text-slate-600',
       )}
     >
       {label}
@@ -103,13 +103,13 @@ function MatchRow({
             path: `/match/${match.id}`,
           })
         }
-        className="group block px-4 py-3.5 transition-colors hover:bg-slate-50/80 sm:px-5"
+        className="group block px-4 py-4 transition-colors hover:bg-turf-soft/45 sm:px-5 sm:py-4.5"
         title={match.venue ? `${match.seriesName} · ${match.venue}` : match.seriesName}
       >
         <div className="flex items-center justify-between gap-3">
-          <p className="flex min-w-0 items-center gap-1.5 truncate text-[11px] font-medium text-slate-500">
+          <p className="flex min-w-0 items-center gap-2 truncate text-[12.5px] font-medium text-slate-600">
             {isForCountry && (
-              <span className="shrink-0 rounded bg-brand-soft px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-brand">
+              <span className="shrink-0 rounded-full bg-turf-soft px-2 py-0.5 text-[11px] font-bold text-turf ring-1 ring-turf/20">
                 For you
               </span>
             )}
@@ -130,28 +130,28 @@ function MatchRow({
               aria-label={loved ? `Remove love for ${matchLabel}` : `Love ${matchLabel}`}
               title={loved ? 'Loved match — click to remove' : 'Love this match'}
               className={cn(
-                'inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-semibold transition-colors',
+                'inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[12px] font-semibold transition-colors',
                 loved
                   ? 'border-red-200 bg-red-50 text-brand'
-                  : 'border-line bg-white text-slate-400 hover:border-red-200 hover:text-brand',
+                  : 'border-line bg-white text-slate-500 hover:border-red-200 hover:text-brand',
               )}
             >
-              <Heart className={cn('h-3 w-3', loved && 'fill-brand')} aria-hidden />
+              <Heart className={cn('h-3.5 w-3.5', loved && 'fill-brand')} aria-hidden />
               {loveCount > 0 && <span className="tabular-nums">{loveCount}</span>}
             </button>
             <StatePill match={match} />
           </div>
         </div>
 
-        <div className="mt-2.5 space-y-1.5">
+        <div className="mt-3 space-y-2">
           {teams.map((team) => {
             const lines = scoresForTeam(match, team);
             return (
               <div key={`${match.id}-${team.id ?? team.name}`} className="flex items-center justify-between gap-3">
-                <div className="flex min-w-0 items-center gap-2">
+                <div className="flex min-w-0 items-center gap-2.5">
                   <span
                     className={cn(
-                      'grid h-5 w-9 shrink-0 place-items-center rounded text-[10px] font-bold tracking-wide',
+                      'grid h-6 w-11 shrink-0 place-items-center rounded-md text-[11px] font-bold tracking-wide',
                       teamTone(team.name),
                     )}
                   >
@@ -159,14 +159,14 @@ function MatchRow({
                   </span>
                   <span
                     className={cn(
-                      'truncate text-[13.5px]',
-                      lines.length > 0 ? 'font-semibold text-ink' : 'text-slate-500',
+                      'truncate font-display text-[15.5px]',
+                      lines.length > 0 ? 'font-bold text-ink' : 'font-medium text-slate-600',
                     )}
                   >
                     {team.name}
                   </span>
                 </div>
-                <span className="shrink-0 text-[13px] font-semibold tabular-nums text-ink">
+                <span className="shrink-0 font-display text-[15.5px] font-bold tabular-nums text-ink">
                   {lines.length > 0 ? lines.join(' & ') : '—'}
                 </span>
               </div>
@@ -174,15 +174,15 @@ function MatchRow({
           })}
         </div>
 
-        <div className="mt-2.5 flex items-center justify-between gap-3">
-          <p className={cn('text-[12.5px] leading-snug', statusTone(match.stateGroup))}>
+        <div className="mt-3 flex items-center justify-between gap-3">
+          <p className={cn('text-[13.5px] font-medium leading-snug', statusTone(match.stateGroup))}>
             {status}
             {match.stateGroup === 'upcoming' && startIst && !match.status?.includes('IST') ? (
               <span className="text-slate-500"> · {startIst}</span>
             ) : null}
           </p>
           <ChevronRight
-            className="hidden h-4 w-4 shrink-0 text-slate-300 transition-colors group-hover:text-brand sm:block"
+            className="hidden h-5 w-5 shrink-0 text-slate-300 transition-colors group-hover:text-brand sm:block"
             aria-hidden
           />
         </div>
@@ -400,16 +400,16 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
 
   return (
     <section id="live-scores" aria-label="Live cricket scores" className="scroll-mt-20">
-      <div className="flex items-center justify-between gap-3 border-b-2 border-ink pb-2">
-        <h2 className="flex items-center gap-2 text-[17px] font-bold tracking-tight text-ink">
-          <span className="h-4 w-1 rounded-sm bg-brand" aria-hidden />
+      <div className="flex items-center justify-between gap-3 border-b-2 border-ink pb-2.5">
+        <h2 className="flex items-center gap-2.5 font-display text-[22px] font-bold tracking-tight text-ink">
+          <span className="h-5 w-1.5 rounded-sm bg-brand" aria-hidden />
           Live Scores
         </h2>
         <button
           type="button"
           onClick={() => void refresh()}
           disabled={refreshing}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[11px] font-semibold text-slate-500 transition-colors hover:text-brand disabled:opacity-60"
+          className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1.5 text-[12.5px] font-semibold text-slate-600 transition-colors hover:border-turf/40 hover:text-turf disabled:opacity-60"
           aria-label="Refresh live scores"
           title="Refresh live scores"
         >
@@ -418,8 +418,8 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
         </button>
       </div>
 
-      <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-b border-line">
-        <div className="flex items-center gap-1" role="tablist" aria-label="Filter matches">
+      <div className="mt-3.5 flex flex-wrap items-center justify-between gap-2 border-b border-line">
+        <div className="kb-scroll flex items-center gap-1 overflow-x-auto" role="tablist" aria-label="Filter matches">
           {tabs.map((item) => (
             <button
               key={item.key}
@@ -428,17 +428,17 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
               aria-selected={tab === item.key}
               onClick={() => setTab(item.key)}
               className={cn(
-                '-mb-px inline-flex items-center gap-1.5 border-b-2 px-2.5 py-2 text-[12.5px] font-semibold transition-colors sm:px-3',
+                '-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2.5 text-[14px] font-semibold transition-colors sm:px-3.5',
                 tab === item.key
                   ? 'border-brand text-brand'
-                  : 'border-transparent text-slate-500 hover:text-ink',
+                  : 'border-transparent text-slate-600 hover:text-ink',
               )}
             >
               {item.label}
               <span
                 className={cn(
-                  'rounded-full px-1.5 py-0.5 text-[10px] font-bold tabular-nums',
-                  tab === item.key ? 'bg-brand-soft text-brand' : 'bg-slate-100 text-slate-500',
+                  'rounded-full px-2 py-0.5 text-[11.5px] font-bold tabular-nums',
+                  tab === item.key ? 'bg-brand-soft text-brand' : 'bg-slate-200/70 text-slate-600',
                 )}
               >
                 {item.count}
@@ -447,8 +447,8 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
           ))}
         </div>
 
-        <label className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-2.5 py-1 text-[11px] font-semibold text-slate-600">
-          <Globe2 className="h-3.5 w-3.5 text-slate-400" aria-hidden />
+        <label className="mb-1.5 inline-flex items-center gap-1.5 rounded-full border border-line bg-white px-3 py-1.5 text-[12.5px] font-semibold text-slate-700">
+          <Globe2 className="h-3.5 w-3.5 text-turf" aria-hidden />
           <span className="sr-only">Country feed preference</span>
           <select
             value={country}
@@ -456,7 +456,7 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
               const code = setPreferredCountry(e.target.value);
               setCountry(code);
             }}
-            className="bg-transparent text-[11px] font-semibold text-ink focus:outline-none"
+            className="bg-transparent text-[12.5px] font-semibold text-ink focus:outline-none"
           >
             <option value="ZZ">Global feed</option>
             {COUNTRY_OPTIONS.map((opt) => (
@@ -468,7 +468,7 @@ export function HomeLiveScores({ initial }: HomeLiveScoresProps) {
         </label>
       </div>
 
-      <div className="mt-3 overflow-hidden rounded-lg border border-line bg-white shadow-sm">
+      <div className="kb-surface mt-4 overflow-hidden border-t-[3px] border-t-brand">
         {error && (
           <div role="alert" className="flex flex-wrap items-center gap-2 border-b border-red-100 bg-red-50 px-4 py-2 text-[12px] text-red-700">
             {data ? 'Showing the last loaded scores — ' : ''}

@@ -54,69 +54,69 @@ export default async function HomePage() {
       <SiteHeader />
 
       {/* Slim editorial masthead strip */}
-      <div className="border-b border-line bg-white">
-        <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-[11px] text-slate-500 sm:px-6">
-          <p className="flex items-center gap-2">
-            <span className="inline-flex items-center gap-1.5 font-bold uppercase tracking-[0.12em] text-brand">
-              <span className="relative flex h-1.5 w-1.5" aria-hidden>
+      <div className="kb-masthead border-b border-line">
+        <div className="mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-2 px-4 py-3 text-[13px] text-slate-600 sm:px-6">
+          <p className="flex items-center gap-2.5">
+            <span className="inline-flex items-center gap-1.5 rounded-full bg-brand-soft px-2.5 py-0.5 text-[12px] font-bold text-brand ring-1 ring-red-200/70">
+              <span className="relative flex h-2 w-2" aria-hidden>
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-brand opacity-60" />
-                <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-brand" />
+                <span className="relative inline-flex h-2 w-2 rounded-full bg-brand" />
               </span>
               Live desk
             </span>
             <span className="hidden text-slate-300 sm:inline" aria-hidden>
               |
             </span>
-            <span className="hidden sm:inline">
+            <span className="hidden font-medium text-ink/80 sm:inline">
               {live ? `${liveCount} match${liveCount === 1 ? '' : 'es'} in play · ${live.matches.length} on the board` : 'Scores loading'}
               {news ? ` · ${news.total} stories on the desk` : ''}
             </span>
           </p>
-          <p className="flex flex-wrap items-center gap-x-3 gap-y-1">
-            <a href="#live-scores" className="font-semibold text-slate-600 hover:text-brand">
+          <p className="flex flex-wrap items-center gap-x-4 gap-y-1 text-[13.5px]">
+            <a href="#live-scores" className="font-semibold text-ink/80 transition-colors hover:text-brand">
               Live Scores
             </a>
-            <a href="#news" className="font-semibold text-slate-600 hover:text-brand">
+            <a href="#news" className="font-semibold text-ink/80 transition-colors hover:text-brand">
               News
             </a>
-            <a href="/match/demo" className="font-semibold text-slate-600 hover:text-brand">
+            <a href="/match/demo" className="font-semibold text-turf transition-colors hover:text-brand">
               Match Centre
             </a>
           </p>
         </div>
       </div>
 
-      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-5 sm:px-6 sm:py-6">
-        <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_340px] lg:items-start">
+      <main className="mx-auto w-full max-w-7xl flex-1 px-4 py-6 sm:px-6 sm:py-8">
+        <div className="grid gap-8 lg:grid-cols-[minmax(0,1fr)_360px] lg:items-start">
           {/* Main editorial column */}
-          <div className="min-w-0 space-y-8">
+          <div className="min-w-0 space-y-10">
             <HomeLiveScores initial={live} />
             <HomeNews initial={news} initialCategories={categories} fetchedAtIso={fetchedAtIso} />
           </div>
 
           {/* Sidebar */}
-          <aside className="min-w-0 space-y-5 lg:sticky lg:top-[68px]">
+          <aside className="min-w-0 space-y-6 lg:sticky lg:top-[108px]">
             <DemoMatchCard initial={demoMatch} />
 
-            <section aria-label="Inside the Match Centre" className="rounded-lg border border-line bg-white p-4 shadow-sm">
-              <h2 className="flex items-center gap-2 border-b border-line pb-2.5 text-[13px] font-bold uppercase tracking-[0.1em] text-ink">
-                <Radio className="h-3.5 w-3.5 text-brand" aria-hidden />
+            <section aria-label="Inside the Match Centre" className="kb-surface border-t-[3px] border-t-turf p-5">
+              <h2 className="flex items-center gap-2 border-b border-line pb-3 text-[16px] font-bold text-ink">
+                <Radio className="h-4 w-4 text-turf" aria-hidden />
                 Inside the Match Centre
               </h2>
-              <ul className="mt-3 space-y-3">
+              <ul className="mt-4 space-y-4">
                 {CENTRE_FEATURES.map(({ icon: Icon, title, text }) => (
-                  <li key={title} className="flex items-start gap-2.5">
-                    <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-slate-100 text-slate-600">
-                      <Icon className="h-3.5 w-3.5" aria-hidden />
+                  <li key={title} className="flex items-start gap-3">
+                    <span className="grid h-9 w-9 shrink-0 place-items-center rounded-lg bg-turf-soft text-turf ring-1 ring-turf/15">
+                      <Icon className="h-4 w-4" aria-hidden />
                     </span>
                     <div className="min-w-0">
-                      <p className="text-[13px] font-semibold text-ink">{title}</p>
-                      <p className="mt-0.5 text-[11.5px] leading-relaxed text-slate-500">{text}</p>
+                      <p className="text-[14.5px] font-semibold text-ink">{title}</p>
+                      <p className="mt-0.5 text-[13px] leading-relaxed text-slate-600">{text}</p>
                     </div>
                   </li>
                 ))}
               </ul>
-              <p className="mt-3 border-t border-line pt-2.5 text-[11px] leading-relaxed text-slate-400">
+              <p className="mt-4 border-t border-line pt-3 text-[12.5px] leading-relaxed text-slate-500">
                 The demo match is simulated on the server and streams over a raw WebSocket with reconnect
                 replay. Live scores above come from Cricbuzz and refresh automatically.
               </p>

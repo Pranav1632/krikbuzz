@@ -1,16 +1,21 @@
 @import "tailwindcss";
 
 @theme {
-  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-sans: var(--font-kb-sans), "Plus Jakarta Sans", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-display: var(--font-kb-display), "Space Grotesk", "Segoe UI", system-ui, sans-serif;
   --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
 
-  /* Editorial light palette: white paper, ink text, hairline borders, one cricket red. */
-  --color-ink: #0f172a;
-  --color-paper: #f6f7f9;
-  --color-line: #e2e8f0;
-  --color-brand: #d81f26;
-  --color-brand-dark: #b3141b;
-  --color-brand-soft: #fef2f2;
+  /* Krikbuzz stadium-broadcast palette: pavilion white, deep turf green, leather-ball crimson. */
+  --color-ink: #102019;
+  --color-paper: #f4f6f4;
+  --color-surface: #ffffff;
+  --color-line: #d6ded8;
+  --color-turf: #0f5c3e;
+  --color-turf-dark: #0a422c;
+  --color-turf-soft: #eaf5ef;
+  --color-brand: #c81e24;
+  --color-brand-dark: #9e151a;
+  --color-brand-soft: #fef1f1;
 }
 
 @layer base {
@@ -18,29 +23,63 @@
     color-scheme: light;
     scroll-behavior: smooth;
     -webkit-tap-highlight-color: transparent;
+    font-size: 16px;
   }
 
   body {
-    background-color: #ffffff;
+    background-color: var(--color-paper);
     color: var(--color-ink);
     font-family: var(--font-sans);
     text-rendering: optimizeLegibility;
+    overflow-x: clip;
+  }
+
+  h1, h2, h3, h4 {
+    font-family: var(--font-display);
+    letter-spacing: -0.02em;
   }
 
   ::selection {
-    background: rgba(216, 31, 38, 0.16);
+    background: rgba(15, 92, 62, 0.18);
+    color: #0a2e1f;
   }
 
   button,
   a {
     -webkit-tap-highlight-color: transparent;
   }
+
+  :focus-visible {
+    outline: 2px solid var(--color-turf);
+    outline-offset: 2px;
+  }
+}
+
+/* Distinctive turf-broadcast surface & hairline elevation (replaces generic SaaS gray shadows). */
+.kb-surface {
+  background-color: var(--color-surface);
+  border: 1px solid var(--color-line);
+  border-radius: 12px;
+  box-shadow: 0 1px 2px rgba(16, 32, 25, 0.04), 0 6px 20px -12px rgba(16, 32, 25, 0.12);
+}
+
+.kb-masthead {
+  background:
+    radial-gradient(ellipse 80% 120% at 10% 0%, rgba(15, 92, 62, 0.08), transparent 60%),
+    radial-gradient(ellipse 60% 100% at 92% 0%, rgba(200, 30, 36, 0.06), transparent 55%),
+    #ffffff;
+}
+
+/* Enforce comfortable legible minimum font scale across dense cricket tables & feeds. */
+.kb-table-text {
+  font-size: 0.875rem;
+  line-height: 1.45;
 }
 
 /* Slim neutral scrollbars for feeds, chat panes and category tab strips. */
 .kb-scroll {
   scrollbar-width: thin;
-  scrollbar-color: rgba(100, 116, 139, 0.3) transparent;
+  scrollbar-color: rgba(15, 92, 62, 0.28) transparent;
 }
 .kb-scroll::-webkit-scrollbar {
   width: 6px;
@@ -50,14 +89,14 @@
   background: transparent;
 }
 .kb-scroll::-webkit-scrollbar-thumb {
-  background: rgba(100, 116, 139, 0.28);
+  background: rgba(15, 92, 62, 0.26);
   border-radius: 999px;
 }
 .kb-scroll::-webkit-scrollbar-thumb:hover {
-  background: rgba(100, 116, 139, 0.45);
+  background: rgba(15, 92, 62, 0.45);
 }
 
-/* A new ball row eases in at the top of the feed. */
+/* Subtle entrance for live ball arrivals (user-data driven, not decorative scroll reveals). */
 @keyframes kb-ball-in {
   from {
     opacity: 0;
@@ -69,7 +108,7 @@
   }
 }
 .kb-ball-in {
-  animation: kb-ball-in 280ms ease-out both;
+  animation: kb-ball-in 260ms ease-out both;
 }
 
 /* Toast pop. */

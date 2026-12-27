@@ -545,10 +545,10 @@ export function RealMatchClient({ id, initial }: RealMatchClientProps) {
       )}
 
       {/* Match header */}
-      <section aria-label="Match score" className="mt-3 overflow-hidden rounded-lg border border-line bg-white shadow-sm">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-slate-50 px-4 py-2.5 sm:px-5">
-          <p className="min-w-0 truncate text-[12px] font-medium text-slate-600">
-            <span className="font-bold text-brand">{match.seriesName}</span>
+      <section aria-label="Match score" className="kb-surface mt-3 overflow-hidden border-t-[3px] border-t-turf">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-line bg-turf px-4 py-3 text-white sm:px-5">
+          <p className="min-w-0 truncate text-[13.5px] font-medium text-emerald-50">
+            <span className="font-bold text-white">{match.seriesName}</span>
             {match.matchDesc ? ` · ${match.matchDesc}` : ''}
           </p>
           <StatePill match={match} />
@@ -556,23 +556,23 @@ export function RealMatchClient({ id, initial }: RealMatchClientProps) {
 
         <div className="p-4 sm:p-5">
           <div className="flex flex-wrap items-start justify-between gap-4">
-            <div className="min-w-0 space-y-2.5">
+            <div className="min-w-0 space-y-3">
               {headerScores.map(({ team, lines }) => (
-                <div key={team.id ?? team.name} className="flex items-center gap-2.5">
-                  <span className={cn('grid h-7 w-11 shrink-0 place-items-center rounded text-[11px] font-bold tracking-wide', teamTone(team.name))}>
+                <div key={team.id ?? team.name} className="flex items-center gap-3">
+                  <span className={cn('grid h-8 w-12 shrink-0 place-items-center rounded-md text-[12px] font-bold tracking-wide', teamTone(team.name))}>
                     {team.shortName}
                   </span>
-                  <span className="text-[17px] font-bold tracking-tight text-ink sm:text-[19px]">{team.name}</span>
+                  <span className="font-display text-[19px] font-bold tracking-tight text-ink sm:text-[22px]">{team.name}</span>
                   {lines.length > 0 && (
-                    <span className="ml-1 text-[16px] font-semibold tabular-nums text-slate-700 sm:text-[18px]">
+                    <span className="ml-1 font-display text-[18px] font-bold tabular-nums text-ink sm:text-[21px]">
                       {lines.join(' & ')}
                     </span>
                   )}
                 </div>
               ))}
             </div>
-            <div className="min-w-0 text-left text-[11px] leading-relaxed text-slate-500 sm:text-right">
-              {statusLine && <p className="text-[12.5px] font-semibold text-ink">{statusLine}</p>}
+            <div className="min-w-0 text-left text-[13px] leading-relaxed text-slate-600 sm:text-right">
+              {statusLine && <p className="text-[14.5px] font-bold text-ink">{statusLine}</p>}
               {resultLine && resultLine !== statusLine && <p className="text-emerald-700">{resultLine}</p>}
               {match.header.venue && (
                 <p className="mt-1 inline-flex items-center gap-1">
@@ -621,8 +621,8 @@ export function RealMatchClient({ id, initial }: RealMatchClientProps) {
             aria-selected={tab === item.key}
             onClick={() => setTab(item.key)}
             className={cn(
-              '-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3 py-2 text-[13px] font-semibold transition-colors',
-              tab === item.key ? 'border-brand text-brand' : 'border-transparent text-slate-500 hover:text-ink',
+              '-mb-px inline-flex shrink-0 items-center gap-1.5 border-b-2 px-3.5 py-2.5 text-[14.5px] font-semibold transition-colors',
+              tab === item.key ? 'border-brand text-brand' : 'border-transparent text-slate-600 hover:text-ink',
             )}
           >
             {(item.key === 'insights' || item.key === 'ask') && (

@@ -67,8 +67,8 @@ function NewsImage({
 
 function MetaRow({ article, className }: { article: NewsArticle; className?: string }) {
   return (
-    <div className={cn('flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-500', className)}>
-      <span className="font-semibold text-slate-700">{article.sourceLabel}</span>
+    <div className={cn('flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[12.5px] text-slate-500', className)}>
+      <span className="font-semibold text-ink/80">{article.sourceLabel}</span>
       <span aria-hidden>·</span>
       {article.publishedAt ? (
         <TimeAgo iso={article.publishedAt} />
@@ -77,6 +77,12 @@ function MetaRow({ article, className }: { article: NewsArticle; className?: str
       )}
       <span aria-hidden>·</span>
       <span
+        className={cn(
+          'rounded-full px-2 py-0.5 text-[11px] font-semibold',
+          article.aiStatus === 'ai'
+            ? 'bg-turf-soft text-turf'
+            : 'bg-slate-100 text-slate-600',
+        )}
         title={
           article.aiStatus === 'ai'
             ? 'Summary rewritten by the configured AI model'
@@ -88,7 +94,7 @@ function MetaRow({ article, className }: { article: NewsArticle; className?: str
         {article.aiStatus === 'pending' ? 'Desk brief' : metaLine(article)}
       </span>
       {article.tags.length > 0 && (
-        <span className="hidden truncate text-slate-400 sm:inline">
+        <span className="hidden truncate text-slate-500 sm:inline">
           · {article.tags.slice(0, 3).join(' · ')}
         </span>
       )}
@@ -273,21 +279,21 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
       {(digest || digestLoading) && (
         <aside
           aria-label="AI News Desk Summary"
-          className="mt-4 rounded-lg border border-line bg-slate-50 p-3.5 sm:p-4"
+          className="kb-surface mt-4 border-l-4 border-l-turf p-4 sm:p-5"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div className="flex items-center gap-2">
-              <Sparkles className="h-4 w-4 text-brand" aria-hidden />
-              <h3 className="text-[13px] font-bold text-ink">
+              <Sparkles className="h-4 w-4 text-turf" aria-hidden />
+              <h3 className="font-display text-[15.5px] font-bold text-ink">
                 News Desk Summary{isFiltered ? ` — ${category}` : ''}
               </h3>
               {digest && (
                 <span
                   className={cn(
-                    'rounded-full border px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wide',
+                    'rounded-full border px-2.5 py-0.5 text-[11px] font-bold',
                     digest.source === 'ai'
-                      ? 'border-emerald-200 bg-emerald-50 text-emerald-700'
-                      : 'border-slate-200 bg-white text-slate-600',
+                      ? 'border-turf/25 bg-turf-soft text-turf'
+                      : 'border-line bg-paper text-slate-600',
                   )}
                 >
                   {digest.source === 'ai' ? 'AI Digest' : 'Desk Digest'}
@@ -298,29 +304,28 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
               type="button"
               disabled={digestLoading}
               onClick={() => void loadDigest(category, true)}
-              className="inline-flex items-center gap-1 rounded border border-line bg-white px-2 py-0.5 text-[10.5px] font-semibold text-slate-600 hover:border-slate-300 disabled:opacity-60"
+              className="inline-flex items-center gap-1.5 rounded-md border border-line bg-white px-2.5 py-1 text-[12px] font-semibold text-slate-700 hover:border-turf/40 hover:text-turf disabled:opacity-60"
             >
-              <RefreshCw className={cn('h-3 w-3', digestLoading && 'animate-spin')} aria-hidden />
+              <RefreshCw className={cn('h-3.5 w-3.5', digestLoading && 'animate-spin')} aria-hidden />
               {digestLoading ? 'Summarising…' : 'Refresh AI'}
             </button>
           </div>
           {digest ? (
             <>
-              <p className="mt-2 text-[12.5px] leading-relaxed text-slate-700">{digest.summary}</p>
-              <ul className="mt-2.5 grid gap-1.5 sm:grid-cols-3">
+              <p className="mt-2.5 text-[14.5px] leading-relaxed text-ink/85">{digest.summary}</p>
+              <ul className="mt-3 grid gap-2 sm:grid-cols-3">
                 {digest.highlights.map((h, i) => (
                   <li
                     key={`${i}-${h}`}
-                    className="rounded border border-line bg-white px-2.5 py-1.5 text-[11px] leading-snug text-slate-600"
+                    className="rounded-lg border border-line bg-paper/70 px-3 py-2 text-[13px] leading-snug text-ink/80"
                   >
-                    <span className="mr-1 font-mono text-[10px] font-bold text-brand">0{i + 1}</span>
                     {h}
                   </li>
                 ))}
               </ul>
             </>
           ) : (
-            <p className="mt-2 text-xs text-slate-500">Generating AI briefing from the latest headlines…</p>
+            <p className="mt-2 text-[13.5px] text-slate-500">Generating AI briefing from the latest headlines…</p>
           )}
         </aside>
       )}
@@ -386,14 +391,14 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
       ) : (
         <div className={cn('mt-4 transition-opacity', loading && 'opacity-60')} aria-busy={loading}>
           {lead && (
-            <article className="grid gap-4 sm:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] sm:gap-5">
-              <NewsImage article={lead} eager className="aspect-[16/9] w-full rounded-md" />
+            <article className="kb-surface grid gap-5 overflow-hidden p-4 sm:grid-cols-[minmax(0,1.08fr)_minmax(0,1fr)] sm:gap-6 sm:p-5">
+              <NewsImage article={lead} eager className="aspect-[16/9] w-full rounded-lg" />
               <div className="flex min-w-0 flex-col">
-                <p className="text-[11px] font-bold uppercase tracking-[0.12em] text-brand">
+                <p className="text-[12.5px] font-bold text-brand">
                   {lead.category}
-                  {lead.storyType ? <span className="text-slate-400"> · {lead.storyType}</span> : null}
+                  {lead.storyType ? <span className="font-medium text-slate-500"> · {lead.storyType}</span> : null}
                 </p>
-                <h3 className="mt-1.5 text-[20px] font-bold leading-snug tracking-tight text-ink sm:text-[22px]">
+                <h3 className="mt-2 font-display text-[22px] font-bold leading-snug tracking-tight text-ink sm:text-[26px]">
                   <a
                     href={lead.url}
                     target="_blank"
@@ -404,25 +409,25 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
                     {lead.title}
                   </a>
                 </h3>
-                <p className="mt-2 text-[13.5px] leading-relaxed text-slate-600">
+                <p className="mt-2.5 text-[15px] leading-relaxed text-slate-600">
                   {lead.summary || lead.excerpt}
                 </p>
-                <MetaRow article={lead} className="mt-auto pt-3" />
+                <MetaRow article={lead} className="mt-auto pt-4" />
               </div>
             </article>
           )}
 
           {rest.length > 0 && (
-            <ul className="mt-5 divide-y divide-line border-t border-line">
+            <ul className="kb-surface mt-5 divide-y divide-line overflow-hidden px-4 sm:px-5">
               {rest.map((article) => (
                 <li key={article.id}>
-                  <article className="flex gap-3 py-3.5 sm:gap-4">
+                  <article className="flex gap-3.5 py-4 sm:gap-5">
                     <div className="min-w-0 flex-1">
-                      <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-brand">
+                      <p className="text-[12px] font-bold text-brand">
                         {article.category}
-                        {article.storyType ? <span className="text-slate-400"> · {article.storyType}</span> : null}
+                        {article.storyType ? <span className="font-medium text-slate-500"> · {article.storyType}</span> : null}
                       </p>
-                      <h3 className="mt-1 text-[14.5px] font-semibold leading-snug text-ink">
+                      <h3 className="mt-1 font-display text-[16.5px] font-bold leading-snug text-ink sm:text-[17.5px]">
                         <a
                           href={article.url}
                           target="_blank"
@@ -433,12 +438,12 @@ export function HomeNews({ initial, initialCategories, fetchedAtIso }: HomeNewsP
                           {article.title}
                         </a>
                       </h3>
-                      <p className="mt-1 line-clamp-2 text-[12px] leading-relaxed text-slate-600 sm:text-[12.5px]">
+                      <p className="mt-1.5 line-clamp-2 text-[14px] leading-relaxed text-slate-600">
                         {article.summary || article.excerpt}
                       </p>
-                      <MetaRow article={article} className="mt-1.5" />
+                      <MetaRow article={article} className="mt-2" />
                     </div>
-                    <NewsImage article={article} className="h-[72px] w-[104px] rounded-md sm:h-[88px] sm:w-[132px]" />
+                    <NewsImage article={article} className="h-[78px] w-[112px] rounded-lg sm:h-[96px] sm:w-[144px]" />
                   </article>
                 </li>
               ))}

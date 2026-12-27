@@ -9,9 +9,9 @@ interface SectionTitleProps {
 /** Editorial section rule: short red bar, bold title, strong bottom rule. */
 export function SectionTitle({ title, action, as: Tag = 'h2' }: SectionTitleProps) {
   return (
-    <div className="flex items-center justify-between gap-3 border-b-2 border-ink pb-2">
-      <Tag className="flex items-center gap-2 text-[17px] font-bold tracking-tight text-ink">
-        <span className="h-4 w-1 rounded-sm bg-brand" aria-hidden />
+    <div className="flex items-center justify-between gap-3 border-b-2 border-ink pb-2.5">
+      <Tag className="flex items-center gap-2.5 font-display text-[22px] font-bold tracking-tight text-ink">
+        <span className="h-5 w-1.5 rounded-sm bg-brand" aria-hidden />
         {title}
       </Tag>
       {action}

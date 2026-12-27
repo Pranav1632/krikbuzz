@@ -1,8 +1,23 @@
 import type { Metadata, Viewport } from 'next';
 import type { ReactNode } from 'react';
+import { Plus_Jakarta_Sans, Space_Grotesk } from 'next/font/google';
 import { PwaProvider } from '@/components/PwaProvider';
 import { CookieConsent } from '@/components/CookieConsent';
 import './globals.css';
+
+const sans = Plus_Jakarta_Sans({
+  subsets: ['latin'],
+  weight: ['400', '500', '600', '700', '800'],
+  variable: '--font-kb-sans',
+  display: 'swap',
+});
+
+const display = Space_Grotesk({
+  subsets: ['latin'],
+  weight: ['500', '600', '700'],
+  variable: '--font-kb-display',
+  display: 'swap',
+});
 
 function resolveMetadataBase(): URL | undefined {
   try {
@@ -58,8 +73,8 @@ export const viewport: Viewport = {
 
 export default function RootLayout({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
-      <body className="min-h-dvh bg-white font-sans text-ink antialiased">
+    <html lang="en" className={`${sans.variable} ${display.variable}`}>
+      <body className="min-h-dvh bg-paper font-sans text-[15px] leading-relaxed text-ink antialiased sm:text-[15.5px]">
         <PwaProvider>{children}</PwaProvider>
         <CookieConsent />
       </body>
