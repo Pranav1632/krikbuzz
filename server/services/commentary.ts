@@ -64,27 +64,21 @@ async function persistCommentary(
 
 async function processJob(job: CommentaryJob): Promise<void> {
   const { matchId, ball } = job;
-  let text = fallbackCommentary(ball);
-  let source: 'ai' | 'fallback' = 'fallback';
   try {
     const provider = getLlmProvider();
-    if (provider.kind === 'plan2api') {
-      const raw = await provider.generateCommentary({ ball });
-      if (typeof raw === 'string') {
-        const cleaned = raw.trim();
-        const allowed = allowedNumbersForBall(ball);
-        if (isGroundedText(cleaned, allowed, { maxLength: MAX_COMMENTARY_LENGTH })) {
-          text = cleaned;
-          source = 'ai';
-        } else {
-          console.warn(`[commentary] LLM line rejected by grounding validator for seq ${ball.seq}`);
-        }
-      }
+    if (provider.kind !== 'plan2api') return;
+    const raw = await provider.generateCommentary({ ball });
+    if (typeof raw !== 'string') return;
+    const cleaned = raw.trim();
+    const allowed = allowedNumbersForBall(ball);
+    if (isGroundedText(cleaned, allowed, { maxLength: MAX_COMMENTARY_LENGTH })) {
+      await persistCommentary(matchId, ball, cleaned, 'ai');
+    } else {
+      console.warn(`[commentary] LLM line rejected by grounding validator for seq ${ball.seq}`);
     }
   } catch (err) {
-    console.error('[commentary] LLM step failed, using template:', err);
+    console.error('[commentary] LLM refinement failed, keeping deterministic line:', err);
   }
-  await persistCommentary(matchId, ball, text, source);
 }
 
 function pump(): void {
@@ -102,19 +96,41 @@ function pump(): void {
   notifyIdle();
 }
 
-/** Called right after a ball commits; never throws and never blocks the broadcast. */
+/**
+ * Called right after a ball commits; never throws and never blocks the broadcast.
+ * 1. Immediately persists & broadcasts a grounded deterministic line so commentary appears at once.
+ * 2. When a live LLM provider is active and not backlogged, queues an async AI rewrite that
+ *    replaces the deterministic line in place once it passes numeric grounding validation.
+ */
 export function enqueueCommentary(matchId: string, ball: WireBall): void {
   const now = Date.now();
-  const oldest = queue[0];
-  const backlogged =
-    queue.length >= MAX_QUEUE_DEPTH || (oldest !== undefined && now - oldest.enqueuedAt > MAX_WAIT_MS);
+  const baseLine = fallbackCommentary(ball);
+  active += 1;
+  const immediateWrite = persistCommentary(matchId, ball, baseLine, 'fallback').finally(() => {
+    active -= 1;
+    notifyIdle();
+  });
 
-  if (backlogged) {
-    // Backlog guard: template immediately, skip the LLM call for this ball.
-    void persistCommentary(matchId, ball, fallbackCommentary(ball), 'fallback');
+  const provider = getLlmProvider();
+  if (provider.kind !== 'plan2api') {
+    void immediateWrite;
     return;
   }
 
-  queue.push({ matchId, ball, enqueuedAt: now });
-  pump();
+  const oldest = queue[0];
+  const backlogged =
+    queue.length >= MAX_QUEUE_DEPTH || (oldest !== undefined && now - oldest.enqueuedAt > MAX_WAIT_MS);
+  if (backlogged) {
+    void immediateWrite;
+    return;
+  }
+
+  // Ensure the deterministic base write completes before queuing the AI upgrade so the AI line
+  // can never be overwritten by a slower initial fallback insert.
+  active += 1;
+  void immediateWrite.finally(() => {
+    active -= 1;
+    queue.push({ matchId, ball, enqueuedAt: Date.now() });
+    pump();
+  });
 }
