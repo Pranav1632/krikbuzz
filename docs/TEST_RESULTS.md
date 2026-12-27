@@ -243,7 +243,17 @@ Script: `qa-bonus-run.mjs` importing `qa-bonus.mjs` (temp folder). Result JSON e
   - Auth & grounding validation work: **summary** passed in `6,032 ms` (`grounded: true`, 3 exact highlights); **Ask out-of-scope** passed in `5,721 ms` (`unsupported`).
   - **4 / 6 calls aborted** at strict per-feature timeouts due to gateway latency (`commentary` 10 s, `moderation` 7 s x2, `ask.inScope` 8 s) — callers safely fall back to grounded templates without blocking the live feed.
   - Earlier in the day (before pause), Plan2API completed all smoke calls (`live calls succeeded: YES`), produced `source: "ai"` commentary (2/2) and innings summaries.
-- **Push:** server logic + SSRF host allowlist are unit-tested (`tests/push.test.ts`), deep-links to `/match/demo`, and `POST /api/push/subscribe` returns `201` with VAPID keys. True end-to-end delivery over HTTPS in a non-incognito browser must be verified on the deployment URL.
+- **Push:** server logic + SSRF host allowlist are unit-tested (`tests/push.test.ts`), deep-links to `/match/demo`, and `POST /api/push/subscribe` returns `201` with VAPID keys. Live `GET /api/push/public-key` returns `enabled: true` over HTTPS.
+
+---
+
+## 8b. Live deployment verification (`https://krikbuzz-aqtn.onrender.com`, 27 Dec 2026)
+
+Deployed on **Render (Free Docker, Singapore)** + **Supabase Postgres (`eu-west-1` Transaction pooler, port `6543`, `DATABASE_SSL=true`, `DATABASE_SSL_INSECURE=true`)**, `WEB_CONCURRENCY=1`, `REDIS_URL` blank (`BUS_MODE=local`), `SIM_TARGET_MS=2000`, `LLM_MODE=mock`, VAPID keys configured.
+
+- **Probes:** `/api/health` `200` (`simTargetMs: 2000, live: true, news: true`), `/api/metrics` `200` (`rss: 172 MB`, `heapUsed: 53 MB`, `db: {totalCount: 5, idleCount: 3, waitingCount: 0}`, `live` breaker `closed` with 0 errors, `news` 36 stories from Cricbuzz 18 + ESPNcricinfo 18), `/api/push/public-key` `200` (`enabled: true`), `/api/live/stream` `200 text/event-stream; charset=utf-8` (`no-cache, no-transform`), `/` `200`, `/match/demo` `200`, `/manifest.webmanifest` `200`, `/sw.js` `200`.
+- **`npm run verify:live`:** **42 / 44 passed** over real HTTPS/WSS (`health`, `auth` 7/7, `balls replay` 6/6, `ws live/replay/ping` 8/10, `predictions & leaderboard` 6/6, `chat + 422 + 429 Retry-After` 7/7, `ask + canonical refusal` 3/3, `admin simulate` 4/4). The 2 failures (`4400`/`4404`) reported `code null` only because `verify-live.ts` waits a fixed `600 ms` after opening before checking `closeCode`.
+- **`npm run loadtest` (50 WS clients, 15 s):** **50 / 50 opened**, **0 errors**, **350 ball deliveries**, **0 duplicates**, **0 gaps**, **p50 0 ms** (after 302 ms clock skew, min RTT 130 ms), avg 692.6 ms / p95 4385 ms (free-tier shared CPU tail spike under 50 concurrent TLS sockets).
 
 ---
 

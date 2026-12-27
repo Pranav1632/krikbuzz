@@ -4,7 +4,7 @@
 
 Built for **AccioJob India AI Open - Full Stack Developer (Build)**.
 
-- **Live link:** _deployment pending - fill the public URL here before submission (see [Deployment](#9-deployment) for the ready-to-run Oracle Cloud + Supabase + Caddy setup)._ 
+- **Live link:** https://krikbuzz-aqtn.onrender.com (Render Docker + Supabase Postgres, `SIM_TARGET_MS=2000`, `LLM_MODE=mock`)
 - **Architecture deep dive:** [`ARCHITECTURE.md`](./ARCHITECTURE.md)
 - **Walkthrough / demo script:** [`docs/WALKTHROUGH.md`](./docs/WALKTHROUGH.md)
 - **Test evidence:** [`docs/TEST_RESULTS.md`](./docs/TEST_RESULTS.md)
@@ -35,7 +35,7 @@ The frontend was **redesigned from a dark glassmorphism theme to a light, editor
 | Bonus: PWA, push, voice | **Built + browser-QA'd** | Installable PWA, service worker network-first shell + offline snapshot restore, VAPID web push (deep-links `/match/<id>`, host-allowlisted SSRF protection), Web Speech voice Ask + read-aloud. |
 | AI provider (Plan2API) | **Built, currently paused** | `LLM_MODE=mock` right now (AI calls paused by the operator). Live smoke test on 26 Dec verified auth/grounding (2/6 passed within strict 7-10 s timeouts; 4/6 timed out on gateway latency -> clean fallback). Every AI feature has a deterministic grounded fallback. |
 | Hardening & security | **Built + tested** | Sliding-window rate limits on `/ask`, `/login`, `/signup` (`429` + `Retry-After`), WS origin check + per-IP cap + 30 s `matchExists` cache, strict DB TLS verification by default, Unicode/obfuscation moderation hardening, global retention pruning. |
-| Deployment | **Docker verified, link pending** | `Dockerfile` (`--chown=nextjs:nodejs`, built & smoke-tested locally), `deploy/docker-compose.prod.yml`, `deploy/Caddyfile` (SSE `flush_interval -1`), `deploy/oracle-setup.md`, `deploy/env.production.example` (`SIM_TARGET_MS=2000`), GitHub Actions CI. Needs operator cloud accounts. |
+| Deployment | **Live on Render + Supabase** | https://krikbuzz-aqtn.onrender.com (Docker web service, Singapore + Supabase Postgres, `SIM_TARGET_MS=2000`, push enabled, SSE streaming). Oracle Cloud + Caddy artifacts remain in `deploy/` as a VPS alternative. |
 | Demo pace | **`2000 ms` in prod example / `45000 ms` local** | `deploy/env.production.example` defaults to `SIM_TARGET_MS=2000` (strict `<= 3 s` Round 2 brief cadence); local `.env` uses `45000` for calmer manual demos. One env knob. |
 
 ---
@@ -319,7 +319,7 @@ Details, per-check logs and reproduction steps: [`docs/TEST_RESULTS.md`](./docs/
 - **Cricbuzz is scraped HTML/flight JSON, not a contracted API.** Parsers are covered by fixture tests, section fallbacks are defensive, and stale/snapshot serving keeps the UI up, but upstream markup changes can degrade detail pages until fixtures are refreshed. Detail pages refresh every 10 s and only while visible.
 - **AI news categorisation depends on the provider.** Without a live model, categories come from keyword rules, which is why some categories legitimately have 0 stories right now.
 - **Push delivery needs a real (non-incognito) browser + HTTPS** with VAPID keys. Server logic is unit-tested and the subscribe endpoint returns 201; headless QA verified graceful failure handling. End-to-end delivery is a deploy-time check.
-- **Live deployment not done yet.** Oracle Cloud Always Free + Supabase + Caddy artifacts are in `deploy/`; the live link is pending operator accounts/domain.
+- **Live deployment:** https://krikbuzz-aqtn.onrender.com (Render free Docker service + Supabase Postgres). Render's free tier sleeps after 15 min without inbound HTTP traffic (add a 10-min `/api/health` uptime ping to keep it warm) and shares CPU (~0.1 vCPU), so high-concurrency bursts show higher tail latency than the localhost/VPS numbers. Oracle Cloud + Caddy compose artifacts remain ready in `deploy/`.
 - **Localhost load numbers** prove correctness of the fan-out path, not 100k-user capacity. Scaling notes are in `ARCHITECTURE.md`.
 - **Retention:** balls are trimmed to the last 2 cycles, chat to the last 200 messages per match, news/live snapshots are capped; this is a live product, not an archive.
 
