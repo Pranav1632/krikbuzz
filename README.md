@@ -436,7 +436,12 @@ stateDiagram-v2
 | **G1** | Scale WS hub across 2 instances with Redis pub/sub | **Done** | `server/bus.ts`, `server/server.ts`, Redis lease + L2 |
 | **G2** | AI innings summary + 3 highlights when innings ends | **Done** | `server/services/summaryService.ts`, `Summaries.tsx` |
 | **Bonus** | Wicket push notifications, offline PWA scorecard, voice Ask | **Done** | `pushService.ts`, `public/sw.js`, `AskPanel.tsx` |
-| **Extra** | Real Cricbuzz live scores (SSE) + Cricbuzz/ESPN news desk + `/admin` panel | **Done** | `cricbuzz.ts`, `liveService.ts`, `newsService.ts`, `AdminConsole.tsx` |
+| **Bonus** | Wicket push notifications, offline PWA scorecard, voice Ask | **Done** | `pushService.ts`, `public/sw.js`, `AskPanel.tsx` |
+| **Extra — Live AI & Graphs** | Real match AI Summary + Win Probability + Score Projection SVG Graph + Momentum Bars + Next-Over Predictor + Ask AI | **Done** | `liveAiService.ts`, `LiveMatchInsights.tsx`, `LiveAskPanel.tsx` |
+| **Extra — Optional AI Commentary** | Per-match **Enable AI Commentary** toggle on real matches (**compulsory Bearer sign-in**, off by default) | **Done** | `app/api/live/matches/[id]/commentary-ai/route.ts`, `RealMatchClient.tsx` |
+| **Extra — News Desk Digest** | Overall AI briefing across latest stories + 3 takeaways per category + mobile summaries visible | **Done** | `newsService.ts` (`getNewsDigest`), `HomeNews.tsx` |
+| **Extra — Personalization & Cookies** | First-party cookie consent (`kb_consent`, `kb_vid`, `kb_country`, `kb_loved_matches`), country-ranked feed & news, match loves | **Done** | `CookieConsent.tsx`, `lib/cookies.ts`, `lib/country.ts`, `analyticsService.ts` |
+| **Extra — `/admin` Monitoring & UX** | Login/signup tracking, active visitors, top clicked & loved matches, audience by country, live activity feed; clickable recent balls + live full scorecard; tabbed `/match/demo`; red header notice bar; `Space Grotesk` + `Plus Jakarta Sans` turf-broadcast UI | **Done** | `AdminConsole.tsx`, `Scoreboard.tsx`, `MatchCentre.tsx`, `AiCommentaryNoticeBar.tsx` |
 
 ---
 
@@ -470,10 +475,16 @@ Authenticated core routes use `Authorization: Bearer <token>`. Error shape: `{ "
 | `GET /api/live/matches` | Cached Cricbuzz live match list (`X-Krikbuzz-Cache`, `Server-Timing`, SWR headers) |
 | `GET /api/live/stream` | Server-Sent Events (`event: live`) pushing live score list updates with 15 s keepalives |
 | `GET /api/live/matches/:id` | Real Cricbuzz match detail (`miniscore`, `scorecard`, `commentary`) |
+| `GET /api/live/matches/:id/insights` | Real match grounded AI summary, 3 highlights, win probability, score projection curve, recent overs & next-over model (`?refresh=1`) |
+| `POST /api/live/matches/:id/ask` | Real match parallel tool-calling + grounded AI fallback (`{question}`, rate-limited) |
+| `POST /api/live/matches/:id/commentary-ai` | **Bearer JWT required (`401` if signed out):** optional AI polish of latest 6 real match commentary lines (cached 2 min) |
 | `GET /api/news` / `GET /api/news/categories` | Deduplicated real cricket news desk from Postgres + category counts |
+| `GET /api/news/summary` | Grounded AI News Desk Summary briefing + 3 takeaways (`?category=&refresh=1`, cached 5 min) |
+| `POST /api/analytics/track` | Records consented first-party activity events (`page_view`, `match_click`, `news_click`, etc.) |
+| `GET` / `POST /api/analytics/love` | Match love counts + toggle heart state per visitor/user |
 | `GET /api/metrics` | Health & diagnostics: `db`, `redis`, `ws`, `live` cache/breaker, `news` counts, RAM/uptime |
 | `GET /api/push/public-key` / `POST /api/push/subscribe` / `unsubscribe` | VAPID web push (SSRF host allowlist, deep-links `/match/<id>`) |
-| `POST /api/admin/login` / `logout` / `GET status` / `POST controls` / `actions` | Operator panel API (`HttpOnly` cookie, separate from Round 2 JWT auth) |
+| `POST /api/admin/login` / `logout` / `GET status` / `GET analytics` / `POST controls` / `actions` | Operator panel API (`HttpOnly` cookie, separate from Round 2 JWT auth): live AI toggle, cadence, user/match/country monitoring |
 
 ---
 
@@ -536,7 +547,7 @@ Details: [`docs/TEST_RESULTS.md`](./docs/TEST_RESULTS.md).
 - **Cricbuzz upstream:** Uses scraped Next.js flight JSON rather than a paid official API (zero-cost prototype trade-off, mitigated by SWR cache + circuit breaker + Postgres snapshots).
 - **LLM latency:** `gemini/gemini-4-hydrogen-xhigh` is a reasoning model (~5.7–10+ s even with `reasoning_effort=low`), so strict 7–10 s timeouts sometimes fall back cleanly to deterministic lines. Swap `PLAN2API_MODEL` to a faster non-reasoning model for higher `source: "ai"` hit rates.
 - **Auth tokens:** Bearer JWTs stored in `localStorage` for the Round 2 contract (no server-side refresh/revocation yet). `/admin` uses separate `HttpOnly` signed cookies.
-- **Interactive features on real matches:** Predictions, chat, leaderboard, and Ask currently live on `/match/demo`; roadmap brings them to real fixtures via a unified match adapter.
+- **Interactive features on real matches:** Real matches now include AI Summary, Win Probability, Score Projection graphs, Next-Over Predictor, parallel Ask AI, Match Loves, and optional sign-in AI Commentary; full multiplayer predictions + live chat rooms for real fixtures are on the roadmap below.
 
 ---
 
@@ -558,3 +569,33 @@ Details: [`docs/TEST_RESULTS.md`](./docs/TEST_RESULTS.md).
 ## 11. AI Usage Log
 
 Runtime AI and development-time AI assistance are documented in [`docs/AI_USAGE_LOG.md`](./docs/AI_USAGE_LOG.md). No credentials or secrets are tracked in source, docs, or git history.
+
+---
+
+## 12. Engineering & Scalability Patterns Implemented
+
+- **Database Connection Pooling (2 layers):**
+  - App-side `pg.Pool` singleton in `server/db.ts` (`globalThis.__kbPool`, `max: PG_POOL_MAX`, `idleTimeoutMillis: 10s`, `connectionTimeoutMillis: 8s`, TLS cert verification by default, pool stats exposed in `/api/metrics` and `/admin`).
+  - External managed pooler in production via **Supabase Supavisor** (port `6543`, multiplexing up to 200 concurrent clients over shared backend connections).
+- **Caching (L1 + L2 + Single-Flight SWR):** in-memory `SingleFlightCache` (`server/live/cache.ts`) coalescing concurrent misses, serving stale during background refresh, backed by Redis L2 (`krikbuzz:live:list:v1`) and 30 s WS room-existence cache.
+- **ACID, Idempotency & Indexing:** `withTransaction()` (`BEGIN`/`COMMIT`/`ROLLBACK`), `UNIQUE (match_id, seq)`, `UNIQUE (user_id, match_id, cycle, innings, over)`, `FOR UPDATE SKIP LOCKED` job claiming on `news_articles`, `ON CONFLICT` upserts, and 12+ targeted B-tree indexes across `balls`, `predictions`, `chat_messages`, `news_articles`, and `user_events`.
+- **Resilience & Rate Limiting:** Cricbuzz `CircuitBreaker` (`closed` → `open` → `half-open`), deterministic template fallbacks on LLM timeout/grounding failure, atomic Redis Lua sliding-window rate limiter across chat (`5/10s`), Ask (`12/min`), login (`10/min`), signup (`5/10min`), analytics (`60/min`), and loves (`30/min`).
+- **AI Scope & Latency Split:** `/admin` AI toggle controls **per-ball commentary only** (tight `6 s` timeout so live feeds never stall). Non-commentary AI (innings summaries, live match briefings, news digests, Ask fallback, moderation Layer-2) always uses `getMandatoryLlmProvider()` with generous `20–35 s` timeouts, sharing one global `PLAN2API_MAX_CONCURRENCY` pool.
+- **Security & Privacy:** `JWT` (HS256) + `bcrypt` (10 rounds), server-enforced RBAC, timing-equalized login, `Zod` validation, HMAC-signed `HttpOnly` `/admin` cookies, WS `Origin` check + per-IP connection cap, Web Push SSRF allowlist, NFKC chat moderation, and transparent first-party cookie consent (`kb_vid` only set after opt-in).
+- **Reverse Proxy & Compression:** Multi-stage non-root `Dockerfile` + `deploy/Caddyfile` with `zstd`/`gzip` compression, SSE `flush_interval -1`, and HSTS headers.
+
+---
+
+## 13. Future Integration & 100k-Fan Roadmap
+
+| Phase | Planned Integration | Why / Impact |
+|---|---|---|
+| **Near-Term (Product)** | Multiplayer predictions, live leaderboard & fan chat rooms on real `cb-<id>` matches | Unified match adapter so real international/IPL fixtures get the full `/match/demo` experience |
+| **Near-Term (Data)** | Official licensed cricket API (e.g., Sportradar / EntitySport / CricAPI paid tier) | Replaces scraped flight-JSON adapter with SLA-backed ball-by-ball webhooks |
+| **Near-Term (Auth & UX)** | Refresh-token rotation + server-side session revocation (`HttpOnly` refresh cookie), dark mode toggle, keyboard shortcuts, saved favorite teams | Hardens auth lifecycle and boosts repeat-fan engagement |
+| **Scale (10k–100k fans)** | Dedicated WebSocket gateway fleet (`uWebSockets.js` / Go) behind Redis Streams or NATS Pub/Sub | Removes Node single-process fan-out CPU/RAM bottleneck |
+| **Scale (Database)** | Dedicated PgBouncer + Postgres read replicas + Redis `ZSET` live leaderboards | Isolates replay/leaderboard reads from `match_state` write locks |
+| **Scale (Async Jobs)** | **BullMQ** (Redis) or **Kafka** for AI commentary, news analysis, and push notification fan-out | Durable retries, dead-letter queues, and zero request-path blocking |
+| **Scale (Edge / Search)** | CDN edge caching (`s-maxage` + `stale-while-revalidate`) for `/api/live/*`, PostgreSQL Full-Text Search / **Meilisearch** for news & match archive | Sub-50 ms global reads and instant search across historical matches |
+| **Observability & QA** | **Prometheus + Grafana** dashboards + **OpenTelemetry** tracing + **k6** 10k–100k WS load tests + automated visual regression tests | Real-time p95/p99 latency alerts, error budgets, and CI regression gates |
+| **API Evolution** | Versioned public API (`/api/v1/*`) + OpenAPI / Swagger spec alongside fixed Round 2 contract routes | Enables safe mobile-app (React Native / Flutter) integrations without breaking clients |
