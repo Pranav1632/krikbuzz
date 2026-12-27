@@ -1,11 +1,13 @@
 import Link from 'next/link';
 import { Radio, SlidersHorizontal } from 'lucide-react';
 import { BrandLogo } from './BrandLogo';
+import { AiCommentaryNoticeBar } from './AiCommentaryNoticeBar';
 
 /** Top navigation for the portal pages (home + real live match pages). */
 export function SiteHeader() {
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-white/95 backdrop-blur">
+      <AiCommentaryNoticeBar />
       <div className="mx-auto flex h-14 w-full max-w-7xl items-center justify-between gap-3 px-4 sm:px-6">
         <div className="flex min-w-0 items-center gap-6">
           <BrandLogo />

@@ -22,6 +22,7 @@ import { usePushNotifications } from '@/hooks/usePushNotifications';
 import { cn, initials } from '@/lib/format';
 import { usePwa } from './PwaProvider';
 import { BrandLogo } from './BrandLogo';
+import { AiCommentaryNoticeBar } from './AiCommentaryNoticeBar';
 
 type HeaderToastTone = 'success' | 'error' | 'info';
 
@@ -95,6 +96,7 @@ export function Header({
 
   return (
     <header className="sticky top-0 z-30 border-b border-line bg-white/95 backdrop-blur">
+      <AiCommentaryNoticeBar />
       <div className="mx-auto flex max-w-6xl items-center justify-between gap-2 px-3 py-2 sm:gap-3 sm:px-6 sm:py-2.5">
         {/* Brand */}
         <div className="flex min-w-0 items-center gap-2">
