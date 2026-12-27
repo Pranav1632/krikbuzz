@@ -523,6 +523,8 @@ npm start
 
 > Never commit `.env` or `deploy/.env`. Only `.env.example` and `deploy/env.production.example` (placeholders) are tracked.
 
+> **What is Plan2API?** Plan2API (`https://api.plan2api.com/v1`) is an OpenAI-compatible LLM API gateway used by Krikbuzz to access models (default: `gemini/gemini-4-hydrogen-xhigh`) through a single `Authorization: Bearer <PLAN2API_KEY>` endpoint. Because it speaks the standard `/chat/completions` schema, it can be swapped for any OpenAI-compatible provider (OpenAI, Gemini, Groq, OpenRouter, etc.) simply by changing `PLAN2API_BASE_URL`, `PLAN2API_MODEL`, and `PLAN2API_KEY`.
+
 ---
 
 ## 7. Verification Summary (26–27 Dec 2026)
