@@ -287,7 +287,7 @@ export function RealMatchClient({ id, initial }: RealMatchClientProps) {
   const [refreshing, setRefreshing] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notFound, setNotFound] = useState(false);
-  const [tab, setTab] = useState<'insights' | 'scorecard' | 'commentary' | 'ask'>('insights');
+  const [tab, setTab] = useState<'scorecard' | 'insights' | 'commentary' | 'ask'>('scorecard');
   const [insights, setInsights] = useState<LiveMatchInsightsResponse | null>(null);
   const [insightsLoading, setInsightsLoading] = useState(false);
   const [authToken, setAuthToken] = useState<string | null>(null);
@@ -608,8 +608,8 @@ export function RealMatchClient({ id, initial }: RealMatchClientProps) {
       <div className="kb-scroll mt-4 flex items-center gap-1 overflow-x-auto border-b border-line" role="tablist" aria-label="Match details">
         {(
           [
-            { key: 'insights', label: 'AI & Graphs', count: null },
             { key: 'scorecard', label: 'Scorecard', count: match.scorecard.length },
+            { key: 'insights', label: 'AI & Graphs', count: null },
             { key: 'commentary', label: 'Commentary', count: match.commentary.filter((c) => c.type === 'commentary').length },
             { key: 'ask', label: 'Ask AI', count: null },
           ] as const
