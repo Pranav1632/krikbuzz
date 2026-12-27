@@ -251,16 +251,16 @@ erDiagram
     timestamptz created_at
   }
   match_state {
-    text match_id PK "FK matches"
+    text match_id PK,FK
     int cycle "1-based demo cycle"
-    jsonb state "full MatchState"
+    jsonb state_json "full MatchState"
     bigint last_seq "monotonic ball seq"
     timestamptz updated_at
   }
   balls {
     bigserial id PK
     text match_id FK
-    bigint seq "UK(match_id, seq)"
+    bigint seq "unique match_id seq"
     int cycle
     int innings
     int over "0-based"

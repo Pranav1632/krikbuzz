@@ -249,16 +249,16 @@ erDiagram
         int overs_per_innings
     }
     match_state {
-        text match_id PK_FK
+        text match_id PK,FK
         int cycle
-        jsonb state "batters, bowlers, crease, target"
+        jsonb state_json "batters bowlers crease target"
         bigint last_seq
         timestamptz updated_at
     }
     balls {
         bigserial id PK
         text match_id FK
-        bigint seq "UNIQUE(match_id, seq)"
+        bigint seq "unique match_id seq"
         int cycle
         int innings
         int over
@@ -266,7 +266,7 @@ erDiagram
         boolean is_legal
         boolean is_wicket
         text commentary
-        text commentary_source "ai | fallback"
+        text commentary_source "ai or fallback"
     }
     predictions {
         bigserial id PK
@@ -274,14 +274,14 @@ erDiagram
         text match_id FK
         int cycle
         int innings
-        int over "UNIQUE(user, match, cycle, inn, over)"
-        text bucket "0-5 | 6-10 | 11+"
-        text status "pending | scored | void"
-        int points "10 | 3 | 0"
+        int over "unique user match cycle inn over"
+        text bucket "0-5 or 6-10 or 11+"
+        text status "pending or scored or void"
+        int points "10 or 3 or 0"
     }
     leaderboard_totals {
-        text match_id PK_FK
-        uuid user_id PK_FK
+        text match_id PK,FK
+        uuid user_id PK,FK
         int points
         int exact_hits
         int near_hits
@@ -298,7 +298,7 @@ erDiagram
         bigserial id PK
         text match_id FK
         int cycle
-        int innings "UNIQUE(match, cycle, innings)"
+        int innings "unique match cycle innings"
         jsonb facts
         text summary
         jsonb highlights
