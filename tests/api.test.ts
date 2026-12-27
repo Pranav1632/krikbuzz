@@ -692,6 +692,36 @@ describe('POST /api/matches/:id/ask (grounded AI, mock LLM)', () => {
     expect(player.answer).toContain("is at the non-striker's end");
   });
 
+  it('runs parallel multi-tool queries and player/team comparisons grounded in DB facts', async () => {
+    await simulate(6); // 6 singles -> 6/0 after 1.0 overs
+    const multi = await readJson<{
+      answer: string;
+      mode: string;
+      tools: Array<{ tool: string; ok: boolean }>;
+      latencyMs: number;
+    }>(await ask("What's the current score and who is the top scorer and what happened in the last 3 balls?"));
+    expect(multi.mode).toBe('parallel');
+    expect(multi.tools.length).toBeGreaterThanOrEqual(3);
+    expect(multi.tools.every((t) => t.ok)).toBe(true);
+    expect(multi.answer).toContain('Mumbai Mavericks are 6/0 after 1.0 overs');
+    expect(multi.answer).toContain('Arjun Sharma is the top scorer');
+    expect(multi.answer).toContain('Last 3 delivery(s)');
+
+    const cmpPlayers = await readJson<{ answer: string; mode: string; tools: Array<{ tool: string }> }>(
+      await ask('Compare top batters'),
+    );
+    expect(cmpPlayers.mode).toBe('compare');
+    expect(cmpPlayers.tools[0]?.tool).toBe('compare_players');
+    expect(cmpPlayers.answer).toContain('Arjun Sharma');
+
+    const cmpTeams = await readJson<{ answer: string; mode: string; tools: Array<{ tool: string }> }>(
+      await ask('Compare both innings'),
+    );
+    expect(cmpTeams.mode).toBe('compare');
+    expect(cmpTeams.tools[0]?.tool).toBe('compare_teams');
+    expect(cmpTeams.answer).toContain('6/0');
+  });
+
   it('refuses unsupported / out-of-scope questions with the canonical refusal (no invented numbers)', async () => {
     await simulate(2);
     const questions = [

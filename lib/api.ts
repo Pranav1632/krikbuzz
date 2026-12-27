@@ -177,11 +177,28 @@ export async function getChat(matchId: string, limit = 60): Promise<ChatMessage[
   return res.messages;
 }
 
-export async function askMatch(matchId: string, question: string): Promise<string> {
-  const res = await request<{ answer: string }>(`/api/matches/${encodeURIComponent(matchId)}/ask`, {
+export interface AskToolTrace {
+  tool: string;
+  ms: number;
+  ok: boolean;
+}
+
+export interface AskDetailedResponse {
+  answer: string;
+  tools?: AskToolTrace[];
+  mode?: 'single' | 'parallel' | 'compare' | 'llm' | 'refusal';
+  latencyMs?: number;
+}
+
+export async function askMatchDetailed(matchId: string, question: string): Promise<AskDetailedResponse> {
+  return request<AskDetailedResponse>(`/api/matches/${encodeURIComponent(matchId)}/ask`, {
     method: 'POST',
     body: { question },
   });
+}
+
+export async function askMatch(matchId: string, question: string): Promise<string> {
+  const res = await askMatchDetailed(matchId, question);
   return res.answer;
 }
 

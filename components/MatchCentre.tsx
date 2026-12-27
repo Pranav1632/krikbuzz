@@ -242,9 +242,12 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
             </div>
           </div>
 
-          {/* Right column on desktop */}
+          {/* Right column on desktop — Ask the match sits at the top for fast access */}
           <div className="contents lg:col-span-5 lg:flex lg:flex-col lg:gap-5">
             <div className="order-1">
+              <AskPanel matchId={matchId} offline={offline} />
+            </div>
+            <div className="order-2">
               <PredictionPanel
                 match={match}
                 auth={auth}
@@ -258,10 +261,10 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
                 onResultDismiss={dismissResult}
               />
             </div>
-            <div className="order-3">
+            <div className="order-4">
               <Leaderboard matchId={matchId} auth={auth} version={leaderboardVersion} onNeedAuth={openAuth} />
             </div>
-            <div className="order-4">
+            <div className="order-5">
               <ChatPanel
                 matchId={matchId}
                 messages={chat}
@@ -271,17 +274,13 @@ function LiveMatchCentre({ initial }: { initial: StreamInitial }) {
                 onLocalMessage={pushLocalChat}
               />
             </div>
-            <div className="order-5">
-              <AskPanel matchId={matchId} offline={offline} />
-            </div>
           </div>
         </div>
 
         <footer className="mt-8 flex flex-col items-center gap-1.5 border-t border-line pt-5 text-center text-[11px] leading-relaxed text-slate-500">
           <p>
-            Krikbuzz Match Centre (demo) · scores, predictions, chat &amp; commentary stream over a raw
-            WebSocket; the simulator bowls a ball roughly every 45 seconds so a full T20 plays out over
-            about 4.5 minutes.
+            Krikbuzz Match Centre (demo) · scores, predictions, chat &amp; commentary stream live over a raw
+            WebSocket with reconnect replay and grounded AI tools.
           </p>
           <p>Prediction points: exact bucket = 10 · adjacent bucket = 3 · one pick per fan per over.</p>
         </footer>

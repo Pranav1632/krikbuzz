@@ -11,7 +11,7 @@ import {
   Volume2,
   VolumeX,
 } from 'lucide-react';
-import { ApiClientError, askMatch } from '@/lib/api';
+import { ApiClientError, askMatchDetailed, type AskToolTrace } from '@/lib/api';
 import { cn } from '@/lib/format';
 
 interface AskPanelProps {
@@ -23,17 +23,20 @@ interface AskItem {
   id: number;
   question: string;
   answer?: string;
+  tools?: AskToolTrace[];
+  mode?: 'single' | 'parallel' | 'compare' | 'llm' | 'refusal';
+  latencyMs?: number;
   error?: string;
   loading: boolean;
 }
 
 const SUGGESTIONS = [
   "What's the current score?",
-  'Who is the top scorer?',
+  'Compare top batters',
+  'Score, top scorer & last wicket',
+  'Compare both innings',
   'How many runs in over 3?',
-  'What is the target?',
   'Who leads the leaderboard?',
-  'What happened in the last 5 balls?',
 ];
 
 const MAX_QUESTION_LENGTH = 300;
@@ -175,11 +178,22 @@ export function AskPanel({ matchId, offline = false }: AskPanelProps) {
       setQuestion('');
       setVoiceError(null);
       try {
-        const answer = await askMatch(matchId, trimmed);
+        const res = await askMatchDetailed(matchId, trimmed);
         setItems((prev) =>
-          prev.map((item) => (item.id === id ? { ...item, loading: false, answer } : item)),
+          prev.map((item) =>
+            item.id === id
+              ? {
+                  ...item,
+                  loading: false,
+                  answer: res.answer,
+                  tools: res.tools,
+                  mode: res.mode,
+                  latencyMs: res.latencyMs,
+                }
+              : item,
+          ),
         );
-        if (speakEnabledRef.current) speak(answer);
+        if (speakEnabledRef.current) speak(res.answer);
       } catch (err) {
         const message =
           err instanceof ApiClientError && err.status !== 0
@@ -284,9 +298,14 @@ export function AskPanel({ matchId, offline = false }: AskPanelProps) {
             <Bot className="h-4 w-4" aria-hidden />
           </span>
           <div>
-            <h2 className="text-[15px] font-bold tracking-tight text-ink">Ask the match</h2>
+            <div className="flex flex-wrap items-center gap-1.5">
+              <h2 className="text-[15px] font-bold tracking-tight text-ink">Ask the match</h2>
+              <span className="rounded-full border border-red-200 bg-brand-soft px-2 py-0.5 text-[9.5px] font-bold uppercase tracking-wide text-brand">
+                Parallel Tools
+              </span>
+            </div>
             <p className="mt-0.5 text-xs text-slate-500">
-              Grounded in this match&apos;s stored data — no invented stats.
+              Fast grounded tool-calling — compare players, teams, or ask multi-part questions.
             </p>
           </div>
         </div>
@@ -342,7 +361,36 @@ export function AskPanel({ matchId, offline = false }: AskPanelProps) {
                 ) : (
                   <>
                     <Sparkles className="mt-0.5 h-3.5 w-3.5 shrink-0 text-brand" aria-hidden />
-                    <p className="whitespace-pre-line text-xs leading-relaxed text-slate-700">{item.answer}</p>
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <p className="whitespace-pre-line text-xs leading-relaxed text-slate-700">{item.answer}</p>
+                      {(item.tools && item.tools.length > 0) || typeof item.latencyMs === 'number' ? (
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          {item.mode === 'parallel' && (
+                            <span className="rounded border border-emerald-200 bg-emerald-50 px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-emerald-700">
+                              parallel ×{item.tools?.length ?? 0}
+                            </span>
+                          )}
+                          {item.mode === 'compare' && (
+                            <span className="rounded border border-amber-200 bg-amber-50 px-1.5 py-0.5 text-[9.5px] font-bold uppercase text-amber-800">
+                              compare
+                            </span>
+                          )}
+                          {item.tools?.map((t, i) => (
+                            <span
+                              key={`${t.tool}-${i}`}
+                              className="rounded border border-line bg-white px-1.5 py-0.5 font-mono text-[9.5px] text-slate-500"
+                            >
+                              {t.tool} ({t.ms}ms)
+                            </span>
+                          ))}
+                          {typeof item.latencyMs === 'number' && (
+                            <span className="ml-auto font-mono text-[9.5px] tabular-nums text-slate-400">
+                              {item.latencyMs}ms
+                            </span>
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
                     {ttsSupported && item.answer && (
                       <button
                         type="button"

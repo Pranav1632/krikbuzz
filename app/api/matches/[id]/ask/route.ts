@@ -1,5 +1,5 @@
 import { getClientIp, handle, json, readJsonBody } from '@/server/http';
-import { askMatch } from '@/server/services/askService';
+import { askMatchDetailed } from '@/server/services/askService';
 import { checkAskRateLimit, rateLimitError } from '@/server/services/rateLimit';
 import { askSchema } from '@/server/validation';
 
@@ -26,7 +26,7 @@ export async function POST(req: Request, ctx: Ctx): Promise<Response> {
         `Too many questions right now. Try again in ${limit.retryAfterSeconds}s.`,
       );
     }
-    const answer = await askMatch(matchId, input.question);
-    return json({ answer });
+    const result = await askMatchDetailed(matchId, input.question);
+    return json(result);
   });
 }

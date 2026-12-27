@@ -18,12 +18,13 @@ import { getLeaderboardTop } from './predictionService';
 import { listSummaries, type SummaryDTO } from './summaryService';
 
 export const ASK_MAX_LENGTH = 300;
+const MAX_PARALLEL_TOOLS = 4;
 
 export const CANONICAL_REFUSAL =
   "I can only answer from the stored data for this match — the live score, player stats, overs, predictions and results. I can't answer that.";
 
 const HELPFUL_HINT =
-  'Ask me about the live score, run rate, target, top scorer, most wickets, recent balls, an over, the innings summary, prediction window or the fan leaderboard.';
+  'Ask about the live score, run rate, target, top scorer, most wickets, recent balls, an over, player/team comparisons, multi-part questions, innings summary, prediction window or the fan leaderboard.';
 
 const ALLOWED_INTENTS = [
   'current_score',
@@ -38,6 +39,8 @@ const ALLOWED_INTENTS = [
   'innings_summary',
   'leaderboard_top',
   'prediction_window',
+  'compare_players',
+  'compare_teams',
   'unsupported',
 ] as const;
 
@@ -60,6 +63,19 @@ interface Route {
 interface BuiltAnswer {
   text: string;
   extraNumbers?: Array<number | string | null | undefined>;
+}
+
+export interface AskToolTrace {
+  tool: string;
+  ms: number;
+  ok: boolean;
+}
+
+export interface AskResult {
+  answer: string;
+  tools: AskToolTrace[];
+  mode: 'single' | 'parallel' | 'compare' | 'llm' | 'refusal';
+  latencyMs: number;
 }
 
 async function loadFacts(matchId: string): Promise<AskFacts> {
@@ -109,12 +125,16 @@ function derivedNumbers(state: MatchState): Array<number | string | null> {
   const runsNeeded = state.target !== null ? Math.max(0, state.target - state.runs) : null;
   const requiredRate = runsNeeded !== null && ballsLeft > 0 ? calcRunRate(runsNeeded, ballsLeft) : null;
   const window = predictionWindow(state);
+  const firstRr = state.firstInnings ? calcRunRate(state.firstInnings.runs, state.firstInnings.legalBalls) : null;
+  const firstOvers = state.firstInnings ? oversString(state.firstInnings.legalBalls) : null;
   return [
     overs,
     runRate,
     ballsLeft,
     runsNeeded,
     requiredRate,
+    firstRr,
+    firstOvers,
     window.open ? (window.innings ?? 0) : null,
     window.open && window.over !== null ? window.over + 1 : null,
     Math.floor(state.legalBalls / BALLS_PER_OVER) + 1,
@@ -122,21 +142,26 @@ function derivedNumbers(state: MatchState): Array<number | string | null> {
   ];
 }
 
-/** Final gate: every numeric token in the answer must be present in stored facts or a derived value. */
+function strikeRateOf(runs: number, balls: number): number {
+  if (balls <= 0) return 0;
+  return Math.round((runs / balls) * 1000) / 10;
+}
+
+/** Final gate: every numeric token in the answer must be present in stored facts or derived values. */
 function finalize(built: BuiltAnswer, facts: AskFacts): string {
   const allowed = numberSetFromValues([
     groundingContext(facts),
     derivedNumbers(facts.state),
     built.extraNumbers ?? [],
   ]);
-  if (isGroundedText(built.text, allowed, { maxLength: 800, allowNewlines: true })) {
+  if (isGroundedText(built.text, allowed, { maxLength: 1100, allowNewlines: true })) {
     return built.text.trim();
   }
   console.warn('[ask] blocked an answer that failed the numeric grounding guardrail');
   return CANONICAL_REFUSAL;
 }
 
-// ── Deterministic renderers (facts only, no LLM) ─────────────────────────
+// ── Grounded tools (read-only) ───────────────────────────────────────────
 
 function buildCurrentScore(state: MatchState): BuiltAnswer {
   const overs = oversString(state.legalBalls);
@@ -185,14 +210,23 @@ function buildTarget(state: MatchState): BuiltAnswer {
   };
 }
 
-function buildTopScorer(state: MatchState): BuiltAnswer {
-  const batters = Object.entries(state.batters)
+function sortedBatters(state: MatchState) {
+  return Object.entries(state.batters)
     .map(([name, stats]) => ({ name, ...stats }))
     .sort(
       (a, b) =>
         b.runs - a.runs || b.sixes - a.sixes || b.fours - a.fours || a.balls - b.balls || a.name.localeCompare(b.name),
     );
-  const top = batters[0];
+}
+
+function sortedBowlers(state: MatchState) {
+  return Object.entries(state.bowlerStats)
+    .map(([name, stats]) => ({ name, ...stats }))
+    .sort((a, b) => b.wickets - a.wickets || a.runs - b.runs || a.balls - b.balls || a.name.localeCompare(b.name));
+}
+
+function buildTopScorer(state: MatchState): BuiltAnswer {
+  const top = sortedBatters(state)[0];
   if (!top || top.runs === 0) {
     return { text: `No batter has scored a run yet for ${state.battingTeam} in this innings.` };
   }
@@ -202,10 +236,7 @@ function buildTopScorer(state: MatchState): BuiltAnswer {
 }
 
 function buildMostWickets(state: MatchState): BuiltAnswer {
-  const bowlers = Object.entries(state.bowlerStats)
-    .map(([name, stats]) => ({ name, ...stats }))
-    .sort((a, b) => b.wickets - a.wickets || a.runs - b.runs || a.balls - b.balls || a.name.localeCompare(b.name));
-  const top = bowlers[0];
+  const top = sortedBowlers(state)[0];
   if (!top || top.wickets === 0) {
     return { text: `No bowler has taken a wicket yet for ${state.bowlingTeam} in this innings.` };
   }
@@ -219,8 +250,7 @@ function findBatter(state: MatchState, name: string): string | null {
   if (!needle) return null;
   const match = Object.keys(state.batters).find((key) => key.toLowerCase() === needle);
   if (match) return match;
-  const partial = Object.keys(state.batters).find((key) => key.toLowerCase().includes(needle));
-  return partial ?? null;
+  return Object.keys(state.batters).find((key) => key.toLowerCase().includes(needle)) ?? null;
 }
 
 function findBowler(state: MatchState, name: string): string | null {
@@ -228,8 +258,7 @@ function findBowler(state: MatchState, name: string): string | null {
   if (!needle) return null;
   const match = Object.keys(state.bowlerStats).find((key) => key.toLowerCase() === needle);
   if (match) return match;
-  const partial = Object.keys(state.bowlerStats).find((key) => key.toLowerCase().includes(needle));
-  return partial ?? null;
+  return Object.keys(state.bowlerStats).find((key) => key.toLowerCase().includes(needle)) ?? null;
 }
 
 function buildBatterStats(state: MatchState, name: string): BuiltAnswer | null {
@@ -261,6 +290,130 @@ function buildBowlerStats(state: MatchState, name: string): BuiltAnswer | null {
     text += ` Economy: ${economy} runs per over.`;
   }
   return { text, extraNumbers: extra };
+}
+
+function formatBatterLine(name: string, state: MatchState): { line: string; sr: number; runs: number; balls: number } {
+  const b = state.batters[name];
+  const sr = strikeRateOf(b.runs, b.balls);
+  const status = b.out ? 'out' : name === state.striker ? 'on strike' : name === state.nonStriker ? 'not out' : 'dnb';
+  return {
+    line: `${name}: ${b.runs} (${b.balls}b, SR ${sr}, ${b.fours}x4, ${b.sixes}x6, ${status})`,
+    sr,
+    runs: b.runs,
+    balls: b.balls,
+  };
+}
+
+function formatBowlerLine(name: string, state: MatchState): { line: string; econ: number; wickets: number } {
+  const bw = state.bowlerStats[name];
+  const econ = bw.balls > 0 ? calcRunRate(bw.runs, bw.balls) : 0;
+  return {
+    line: `${name}: ${bw.wickets}/${bw.runs} (${bw.balls}b, Econ ${econ})`,
+    econ,
+    wickets: bw.wickets,
+  };
+}
+
+function buildComparePlayers(state: MatchState, nameA?: string, nameB?: string): BuiltAnswer {
+  const extra: Array<number | string> = [];
+  const batA = nameA ? findBatter(state, nameA) : null;
+  const batB = nameB ? findBatter(state, nameB) : null;
+  const bowlA = nameA ? findBowler(state, nameA) : null;
+  const bowlB = nameB ? findBowler(state, nameB) : null;
+
+  // Two explicit batters
+  if (batA && batB && batA !== batB) {
+    const a = formatBatterLine(batA, state);
+    const b = formatBatterLine(batB, state);
+    extra.push(a.sr, b.sr);
+    const diff = Math.abs(a.runs - b.runs);
+    extra.push(diff);
+    const edge =
+      a.runs === b.runs
+        ? 'Both are tied on runs.'
+        : `${a.runs > b.runs ? batA : batB} leads by ${diff} run(s).`;
+    return { text: `Player comparison:\n• ${a.line}\n• ${b.line}\n${edge}`, extraNumbers: extra };
+  }
+
+  // Two explicit bowlers
+  if (bowlA && bowlB && bowlA !== bowlB) {
+    const a = formatBowlerLine(bowlA, state);
+    const b = formatBowlerLine(bowlB, state);
+    extra.push(a.econ, b.econ);
+    const edge =
+      a.wickets === b.wickets
+        ? `Both have ${a.wickets} wicket(s).`
+        : `${a.wickets > b.wickets ? bowlA : bowlB} leads on wickets.`;
+    return { text: `Bowler comparison:\n• ${a.line}\n• ${b.line}\n${edge}`, extraNumbers: extra };
+  }
+
+  // Batter vs bowler matchup
+  if (batA && bowlB) {
+    const a = formatBatterLine(batA, state);
+    const b = formatBowlerLine(bowlB, state);
+    extra.push(a.sr, b.econ);
+    return { text: `Batter vs Bowler:\n• ${a.line}\n• ${b.line}`, extraNumbers: extra };
+  }
+  if (bowlA && batB) {
+    const a = formatBatterLine(batB, state);
+    const b = formatBowlerLine(bowlA, state);
+    extra.push(a.sr, b.econ);
+    return { text: `Batter vs Bowler:\n• ${a.line}\n• ${b.line}`, extraNumbers: extra };
+  }
+
+  // Auto-compare top 2 batters (or top 2 bowlers if asked about bowlers)
+  const batters = sortedBatters(state).filter((b) => b.balls > 0 || b.runs > 0);
+  if (batters.length >= 2) {
+    const a = formatBatterLine(batters[0].name, state);
+    const b = formatBatterLine(batters[1].name, state);
+    const diff = batters[0].runs - batters[1].runs;
+    extra.push(a.sr, b.sr, diff);
+    return {
+      text: `Top 2 batters comparison (${state.battingTeam}):\n• ${a.line}\n• ${b.line}\n${batters[0].name} leads by ${diff} run(s).`,
+      extraNumbers: extra,
+    };
+  }
+  if (batters.length === 1) {
+    const a = formatBatterLine(batters[0].name, state);
+    extra.push(a.sr);
+    return { text: `Only one batter has stats so far:\n• ${a.line}`, extraNumbers: extra };
+  }
+  return { text: `Not enough player stats recorded yet in this innings to compare.` };
+}
+
+function buildCompareBowlers(state: MatchState): BuiltAnswer {
+  const bowlers = sortedBowlers(state).filter((b) => b.balls > 0);
+  if (bowlers.length < 2) {
+    return { text: `Not enough bowlers have bowled in this innings yet to compare.` };
+  }
+  const a = formatBowlerLine(bowlers[0].name, state);
+  const b = formatBowlerLine(bowlers[1].name, state);
+  return {
+    text: `Top 2 bowlers comparison (${state.bowlingTeam}):\n• ${a.line}\n• ${b.line}`,
+    extraNumbers: [a.econ, b.econ],
+  };
+}
+
+function buildCompareTeams(state: MatchState): BuiltAnswer {
+  const curOvers = oversString(state.legalBalls);
+  const curRr = calcRunRate(state.runs, state.legalBalls);
+  if (state.innings === 2 && state.firstInnings) {
+    const fi = state.firstInnings;
+    const fiOvers = oversString(fi.legalBalls);
+    const fiRr = calcRunRate(fi.runs, fi.legalBalls);
+    const need = state.target !== null ? Math.max(0, state.target - state.runs) : 0;
+    const ballsLeft = Math.max(0, TOTAL_BALLS_PER_INNINGS - state.legalBalls);
+    const req = ballsLeft > 0 ? calcRunRate(need, ballsLeft) : 0;
+    return {
+      text: `Innings comparison:\n• ${fi.team} (Innings 1): ${fi.runs}/${fi.wickets} in ${fiOvers} ov (RR ${fiRr})\n• ${state.battingTeam} (Innings 2): ${state.runs}/${state.wickets} in ${curOvers} ov (RR ${curRr})\nTarget ${state.target ?? fi.runs + 1} · need ${need} off ${ballsLeft} balls (RRR ${req}).`,
+      extraNumbers: [fiRr, curRr, need, ballsLeft, req, fi.runs + 1],
+    };
+  }
+  const ts = state.teamStats;
+  return {
+    text: `${state.battingTeam} are batting first: ${state.runs}/${state.wickets} in ${curOvers} ov (RR ${curRr}, ${ts.fours}x4, ${ts.sixes}x6, ${ts.extras} extras). ${state.bowlingTeam} will bat in innings 2.`,
+    extraNumbers: [curRr, ts.fours, ts.sixes, ts.extras],
+  };
 }
 
 function buildPredictionWindow(state: MatchState): BuiltAnswer {
@@ -377,132 +530,203 @@ async function buildLastWicket(facts: AskFacts): Promise<BuiltAnswer> {
   };
 }
 
-// ── Routing ──────────────────────────────────────────────────────────────
+// ── Parallel Multi-Tool Planner ──────────────────────────────────────────
 
-function detectDeterministicRoute(question: string, state: MatchState): Route | null {
+function findMentionedPlayers(q: string, state: MatchState): string[] {
+  const all = [...new Set([...Object.keys(state.batters), ...Object.keys(state.bowlerStats)])];
+  const matched = all
+    .map((name) => ({ name, idx: q.indexOf(name.toLowerCase()) }))
+    .filter((entry) => entry.idx !== -1)
+    .sort((a, b) => a.idx - b.idx);
+  // Dedupe overlapping names (keep longer match at same spot)
+  const out: string[] = [];
+  for (const item of matched) {
+    if (!out.some((existing) => existing.toLowerCase().includes(item.name.toLowerCase()))) {
+      out.push(item.name);
+    }
+  }
+  return out;
+}
+
+function planParallelTools(question: string, state: MatchState): Route[] {
   const q = question.toLowerCase().replace(/\s+/g, ' ').trim();
+  const routes: Route[] = [];
+  const seen = new Set<string>();
+  const push = (intent: AskIntent, params: Record<string, string> = {}) => {
+    const key = `${intent}:${JSON.stringify(params)}`;
+    if (seen.has(key) || routes.length >= MAX_PARALLEL_TOOLS) return;
+    seen.add(key);
+    routes.push({ intent, params });
+  };
 
+  // Help greeting (short-circuit)
   if (/^(hi|hello|hey|namaste|hola)\b/.test(q) || /\b(what can (you|u) (answer|do)|how do (you|u) work|help)\b/.test(q)) {
-    return { intent: 'help', params: {} };
+    return [{ intent: 'help', params: {} }];
+  }
+
+  // Invalid over refusal guard
+  const overChecks = [...q.matchAll(/\bover\s*(\d{1,2})\b|\b(\d{1,2})(?:st|nd|rd|th)\s+over\b/g)];
+  if (overChecks.length > 0 && /\b(runs?|score[ds]?|went|conceded|how many|total|compare)\b/.test(q)) {
+    for (const m of overChecks) {
+      const displayOver = Number(m[1] ?? m[2]);
+      if (displayOver >= 1 && displayOver <= OVERS_PER_INNINGS) {
+        const params: Record<string, string> = { over: String(displayOver - 1) };
+        if (/\b(first|1st)\s+innings\b/.test(q)) params.innings = '1';
+        else if (/\b(second|2nd)\s+innings\b/.test(q)) params.innings = '2';
+        push('over_runs', params);
+      } else {
+        return [{ intent: 'dispatch_refusal', params: {} }];
+      }
+    }
+  }
+
+  const mentionedPlayers = findMentionedPlayers(q, state);
+  const wantsCompare = /\b(compare|comparison|versus|vs\.?|head[- ]to[- ]head|who(?:'s| is) better|difference between)\b/.test(q);
+
+  if (wantsCompare) {
+    if (/\b(team|teams|innings|both innings|batting first|side|sides)\b/.test(q) && mentionedPlayers.length === 0) {
+      push('compare_teams');
+    } else if (mentionedPlayers.length >= 2) {
+      push('compare_players', { a: mentionedPlayers[0], b: mentionedPlayers[1] });
+    } else if (/\bbowler|bowlers|bowling\b/.test(q)) {
+      push('compare_players', { kind: 'bowlers' });
+    } else if (/\bbatter|batters|batsm[ae]n|players?|batting|top\b/.test(q) || mentionedPlayers.length === 1) {
+      push('compare_players', mentionedPlayers[0] ? { a: mentionedPlayers[0] } : {});
+    } else {
+      push('compare_teams');
+    }
   }
 
   if (/\bpredict(ion|ions)?\b|\b(next|which|what) over\b.*\b(open|locked|predict)/.test(q) || /\bprediction window\b/.test(q) || /\bcan i predict\b/.test(q)) {
-    return { intent: 'prediction_window', params: {} };
+    push('prediction_window');
   }
-
   if (
     /\bleaderboard\b|\btop fans?\b|\bfan rankings?\b|\bpoints table\b|\bmost (prediction )?points\b/.test(q) ||
     /\bwho('s| is) (on top|leading) (of )?(the )?(leaderboard|fans?)\b/.test(q)
   ) {
-    return { intent: 'leaderboard_top', params: {} };
+    push('leaderboard_top');
   }
-
   if (/\b(innings summary|summary|highlights?)\b/.test(q) || /\bhow did .{0,40}\b(bat|batting|innings)\b/.test(q)) {
-    return { intent: 'innings_summary', params: {} };
+    push('innings_summary');
   }
-
   if (/\b(run ?rate|rpo|scoring rate|required rate|required run rate)\b/.test(q)) {
-    return { intent: 'run_rate', params: {} };
+    push('run_rate');
   }
-
   if (/\b(target|chase|chasing|to win|need(?:ed)? to (?:score|get|win)|runs? (?:needed|required)|equation)\b/.test(q)) {
-    return { intent: 'target', params: {} };
+    push('target');
   }
-
   if (/\b(last|latest|recent)\s+wicket\b|\bwho (got|took) (the last|a) wicket\b/.test(q)) {
-    return { intent: 'last_wicket', params: {} };
+    push('last_wicket');
   }
-
-  const overMatch = /\bover\s*(\d{1,2})\b/.exec(q) ?? /\b(\d{1,2})(?:st|nd|rd|th)\s+over\b/.exec(q);
-  if (overMatch && /\b(runs?|score[ds]?|went|conceded|how many|total)\b/.test(q)) {
-    const displayOver = Number(overMatch[1]);
-    if (displayOver >= 1 && displayOver <= OVERS_PER_INNINGS) {
-      const params: Record<string, string> = { over: String(displayOver - 1) };
-      if (/\b(first|1st)\s+innings\b/.test(q)) params.innings = '1';
-      else if (/\b(second|2nd)\s+innings\b/.test(q)) params.innings = '2';
-      return { intent: 'over_runs', params };
-    }
-    return { intent: 'dispatch_refusal', params: {} };
-  }
-
   if (/\b(recent|last)\s+(\d+\s+)?(balls?|deliveries)\b|\blast few balls\b|\brecent deliveries\b|\bwhat happened (in|during) the last\b/.test(q)) {
     const nMatch = /\blast\s+(\d+)\s+(?:balls?|deliveries)/.exec(q);
     const n = nMatch ? Number(nMatch[1]) : 3;
-    return { intent: 'recent_balls', params: { n: String(n) } };
+    push('recent_balls', { n: String(n) });
   }
-
   if (/\b(most wickets|top bowler|best bowler|leading wicket|who (took|has|takes) the most wickets)\b/.test(q)) {
-    return { intent: 'most_wickets', params: {} };
+    push('most_wickets');
   }
-
   if (/\b(top ?scorer|highest scorer|top batter|best batter|most runs|leading run|who scored the most|who has the most runs)\b/.test(q)) {
-    return { intent: 'top_scorer', params: {} };
+    push('top_scorer');
   }
 
-  // Any player explicitly named in the question -> batter/bowler stats (checked before generic score).
-  const mentions = [...Object.keys(state.batters), ...Object.keys(state.bowlerStats)];
-  const mentioned = mentions
-    .filter((name) => q.includes(name.toLowerCase()))
-    .sort((a, b) => b.length - a.length)[0];
-  if (mentioned) {
-    if (mentioned in state.batters) {
-      return { intent: 'batter_stats', params: { name: mentioned } };
+  // Named player stats (when not already handled by compare_players)
+  if (!wantsCompare && mentionedPlayers.length > 0) {
+    for (const name of mentionedPlayers.slice(0, 2)) {
+      if (name in state.batters) push('batter_stats', { name });
+      else push('bowler_stats', { name });
     }
-    return { intent: 'bowler_stats', params: { name: mentioned } };
   }
 
+  // Score check (include on compound questions too, or alone when no specific player/over was asked)
   if (
-    /\b(score|scorecard|match situation|what(?:'s| is) the (?:score|status)|how many runs|who(?:'s| is) batting|who is on strike|striker|current status)\b/.test(q)
+    /\b(score|scorecard|match situation|what(?:'s| is) the (?:score|status)|how many runs|who(?:'s| is) batting|who is on strike|striker|current status)\b/.test(q) &&
+    !(routes.length > 0 && routes.every((r) => r.intent === 'over_runs')) &&
+    !(routes.length > 0 && /\bhow many runs in over\b/.test(q))
   ) {
-    return { intent: 'current_score', params: {} };
+    push('current_score');
   }
 
-  return null;
+  return routes;
 }
 
-async function render(route: Route, facts: AskFacts): Promise<BuiltAnswer | null> {
+async function runTool(route: Route, facts: AskFacts): Promise<{ built: BuiltAnswer | null; trace: AskToolTrace }> {
+  const started = Date.now();
   const state = facts.state;
-  switch (route.intent) {
-    case 'help':
-      return { text: `I answer only from this match's stored data. ${HELPFUL_HINT}` };
-    case 'prediction_window':
-      return buildPredictionWindow(state);
-    case 'leaderboard_top':
-      return buildLeaderboard(facts.leaderboard);
-    case 'innings_summary':
-      return buildInningsSummary(facts);
-    case 'run_rate':
-      return buildRunRate(state);
-    case 'target':
-      return buildTarget(state);
-    case 'current_score':
-      return buildCurrentScore(state);
-    case 'top_scorer':
-      return buildTopScorer(state);
-    case 'most_wickets':
-      return buildMostWickets(state);
-    case 'batter_stats': {
-      const name = route.params.name ?? route.params.batter ?? '';
-      const answer = buildBatterStats(state, name);
-      if (answer) return answer;
-      const bowlerAnswer = buildBowlerStats(state, name);
-      return bowlerAnswer ?? null;
+  let built: BuiltAnswer | null = null;
+  try {
+    switch (route.intent) {
+      case 'help':
+        built = { text: `I answer only from this match's stored data. ${HELPFUL_HINT}` };
+        break;
+      case 'prediction_window':
+        built = buildPredictionWindow(state);
+        break;
+      case 'leaderboard_top':
+        built = buildLeaderboard(facts.leaderboard);
+        break;
+      case 'innings_summary':
+        built = buildInningsSummary(facts);
+        break;
+      case 'run_rate':
+        built = buildRunRate(state);
+        break;
+      case 'target':
+        built = buildTarget(state);
+        break;
+      case 'current_score':
+        built = buildCurrentScore(state);
+        break;
+      case 'top_scorer':
+        built = buildTopScorer(state);
+        break;
+      case 'most_wickets':
+        built = buildMostWickets(state);
+        break;
+      case 'compare_players':
+        built =
+          route.params.kind === 'bowlers'
+            ? buildCompareBowlers(state)
+            : buildComparePlayers(state, route.params.a, route.params.b);
+        break;
+      case 'compare_teams':
+        built = buildCompareTeams(state);
+        break;
+      case 'batter_stats': {
+        const name = route.params.name ?? route.params.batter ?? '';
+        built = buildBatterStats(state, name) ?? buildBowlerStats(state, name);
+        break;
+      }
+      case 'bowler_stats': {
+        const name = route.params.name ?? route.params.bowler ?? '';
+        built = buildBowlerStats(state, name) ?? buildBatterStats(state, name);
+        break;
+      }
+      case 'over_runs':
+        if (route.params.over !== undefined) {
+          built = await buildOverRuns(facts, route.params.over, route.params.innings);
+        }
+        break;
+      case 'recent_balls':
+        built = buildRecentBalls(facts, Number(route.params.n ?? 3));
+        break;
+      case 'last_wicket':
+        built = await buildLastWicket(facts);
+        break;
+      default:
+        built = null;
     }
-    case 'bowler_stats': {
-      const name = route.params.name ?? route.params.bowler ?? '';
-      return buildBowlerStats(state, name) ?? buildBatterStats(state, name);
-    }
-    case 'over_runs': {
-      if (route.params.over === undefined) return null;
-      return buildOverRuns(facts, route.params.over, route.params.innings);
-    }
-    case 'recent_balls':
-      return buildRecentBalls(facts, Number(route.params.n ?? 3));
-    case 'last_wicket':
-      return buildLastWicket(facts);
-    default:
-      return null;
+  } catch {
+    built = null;
   }
+  return {
+    built,
+    trace: {
+      tool: route.intent,
+      ms: Date.now() - started,
+      ok: built !== null,
+    },
+  };
 }
 
 async function classifyWithLlm(question: string): Promise<Route | null> {
@@ -517,31 +741,94 @@ async function classifyWithLlm(question: string): Promise<Route | null> {
 }
 
 /**
- * Grounded "Ask the match":
- *  - deterministic fast path for common questions (< 50 ms, no LLM);
- *  - otherwise the LLM only classifies the question into a whitelisted intent;
- *  - the answer text is always rendered from stored facts (state / balls / summaries / leaderboard)
- *    and passes a numeric grounding guardrail before being returned;
- *  - anything outside stored match data gets a canonical refusal.
+ * Rich grounded Ask engine with parallel tool-calling & player/team comparison:
+ *  - fast deterministic multi-tool planner (< 1 ms, no LLM needed for common/compound/compare queries)
+ *  - parallel execution via Promise.all across up to 4 read-only match tools
+ *  - LLM intent fallback only when deterministic routing finds zero tools
+ *  - strict final numeric grounding guardrail (zero invented stats)
  */
-export async function askMatch(matchId: string, question: string): Promise<string> {
+export async function askMatchDetailed(matchId: string, question: string): Promise<AskResult> {
+  const started = Date.now();
   const trimmed = question.trim();
   if (!trimmed || trimmed.length > ASK_MAX_LENGTH) {
     throw new ApiError(400, 'VALIDATION_ERROR', `Question must be 1-${ASK_MAX_LENGTH} characters.`);
   }
 
   const facts = await loadFacts(matchId);
+  let routes = planParallelTools(trimmed, facts.state);
+  let usedLlm = false;
 
-  let route = detectDeterministicRoute(trimmed, facts.state);
-  if (route?.intent === 'dispatch_refusal') {
-    return CANONICAL_REFUSAL;
+  if (routes.length === 1 && routes[0].intent === 'dispatch_refusal') {
+    return {
+      answer: CANONICAL_REFUSAL,
+      tools: [],
+      mode: 'refusal',
+      latencyMs: Date.now() - started,
+    };
   }
-  if (!route) {
-    route = await classifyWithLlm(trimmed);
-  }
-  if (!route) return CANONICAL_REFUSAL;
 
-  const built = await render(route, facts);
-  if (!built) return CANONICAL_REFUSAL;
-  return finalize(built, facts);
+  if (routes.length === 0) {
+    const llmRoute = await classifyWithLlm(trimmed);
+    if (llmRoute) {
+      routes = [llmRoute];
+      usedLlm = true;
+    }
+  }
+
+  if (routes.length === 0) {
+    return {
+      answer: CANONICAL_REFUSAL,
+      tools: [],
+      mode: 'refusal',
+      latencyMs: Date.now() - started,
+    };
+  }
+
+  // Execute all planned tools in parallel!
+  const executed = await Promise.all(routes.map((route) => runTool(route, facts)));
+  const traces = executed.map((e) => e.trace);
+  const builtItems = executed.map((e) => e.built).filter((b): b is BuiltAnswer => b !== null);
+
+  if (builtItems.length === 0) {
+    return {
+      answer: CANONICAL_REFUSAL,
+      tools: traces,
+      mode: 'refusal',
+      latencyMs: Date.now() - started,
+    };
+  }
+
+  const combined: BuiltAnswer =
+    builtItems.length === 1
+      ? builtItems[0]
+      : {
+          text: builtItems.map((b) => `• ${b.text}`).join('\n'),
+          extraNumbers: builtItems.flatMap((b) => b.extraNumbers ?? []),
+        };
+
+  const answer = finalize(combined, facts);
+  const hasCompare = routes.some((r) => r.intent === 'compare_players' || r.intent === 'compare_teams');
+  const mode: AskResult['mode'] =
+    answer === CANONICAL_REFUSAL
+      ? 'refusal'
+      : usedLlm
+        ? 'llm'
+        : routes.length > 1
+          ? 'parallel'
+          : hasCompare
+            ? 'compare'
+            : 'single';
+
+  return {
+    answer,
+    tools: traces,
+    mode,
+    latencyMs: Date.now() - started,
+  };
+}
+
+/** Contract-compatible string wrapper. */
+export async function askMatch(matchId: string, question: string): Promise<string> {
+  const result = await askMatchDetailed(matchId, question);
+  return result.answer;
 }
