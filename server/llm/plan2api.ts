@@ -30,6 +30,10 @@ export const DEFAULT_RAPIDROUTER_MODEL = 'google/gemma-4-31b-it:free';
 // (e.g. 60-120) truncate inside reasoning and yield empty content. 1024 leaves clean headroom.
 export const DEFAULT_RAPIDROUTER_MIN_MAX_TOKENS = 1024;
 export const DEFAULT_RAPIDROUTER_MIN_TIMEOUT_MS = 25_000;
+// Outbound API rate limit per provider instance (sliding 60 s window).
+// Set to 0 via env (PLAN2API_MAX_RPM / RAPIDROUTER_MAX_RPM) to disable.
+export const DEFAULT_MAX_REQUESTS_PER_MINUTE = 3;
+export const RATE_LIMIT_WINDOW_MS = 60_000;
 // The model name ends in "xhigh", but the gateway accepts `reasoning_effort` per request.
 // Measured: a commentary call took ~42 s / ~9,500 reasoning tokens at the gateway default,
 // vs ~3 s / ~220 with reasoning_effort=low. Low keeps every call inside the latency budget.
@@ -64,6 +68,13 @@ function parseMaxConcurrency(raw: string | undefined): number {
   const value = Number.parseInt(raw, 10);
   if (!Number.isFinite(value) || value < 1) return DEFAULT_PLAN2API_MAX_CONCURRENCY;
   return Math.min(value, 16);
+}
+
+function parseMaxRequestsPerMinute(raw: string | undefined): number {
+  if (raw === undefined || raw.trim() === '') return DEFAULT_MAX_REQUESTS_PER_MINUTE;
+  const value = Number.parseInt(raw, 10);
+  if (!Number.isFinite(value) || value < 0) return DEFAULT_MAX_REQUESTS_PER_MINUTE;
+  return Math.min(value, 1000);
 }
 
 interface SlotWaiter {
@@ -155,11 +166,13 @@ export class Plan2ApiProvider implements LlmProvider {
   readonly model: string;
   readonly reasoningEffort: Plan2ApiReasoningEffort | null;
   readonly maxConcurrency: number;
+  readonly maxRequestsPerMinute: number;
   readonly minMaxOutputTokens: number;
   readonly minTimeoutMs: number;
   private readonly client: OpenAI;
   private active = 0;
   private readonly waiters: SlotWaiter[] = [];
+  private readonly requestTimestamps: number[] = [];
 
   constructor(
     apiKey: string,
@@ -169,6 +182,7 @@ export class Plan2ApiProvider implements LlmProvider {
       model?: string;
       reasoningEffort?: string | null;
       maxConcurrency?: number;
+      maxRequestsPerMinute?: number;
       minMaxOutputTokens?: number;
       minTimeoutMs?: number;
     } = {},
@@ -186,6 +200,10 @@ export class Plan2ApiProvider implements LlmProvider {
       opts.maxConcurrency !== undefined && Number.isFinite(opts.maxConcurrency)
         ? Math.max(1, Math.min(16, Math.trunc(opts.maxConcurrency)))
         : parseMaxConcurrency(process.env.PLAN2API_MAX_CONCURRENCY);
+    this.maxRequestsPerMinute =
+      opts.maxRequestsPerMinute !== undefined && Number.isFinite(opts.maxRequestsPerMinute)
+        ? Math.max(0, Math.min(1000, Math.trunc(opts.maxRequestsPerMinute)))
+        : parseMaxRequestsPerMinute(process.env.PLAN2API_MAX_RPM);
     this.minMaxOutputTokens =
       opts.minMaxOutputTokens !== undefined && Number.isFinite(opts.minMaxOutputTokens)
         ? Math.max(0, Math.trunc(opts.minMaxOutputTokens))
@@ -230,7 +248,33 @@ export class Plan2ApiProvider implements LlmProvider {
     else this.active -= 1;
   }
 
+  /**
+   * Sliding-window outbound rate limiter (default 3 requests / 60 s per provider).
+   * Returns false (and skips the network call) once the window is full so callers
+   * fall back to secondary provider / deterministic grounded templates.
+   */
+  private tryConsumeRateLimit(now = Date.now()): boolean {
+    if (this.maxRequestsPerMinute === 0) return true;
+    const cutoff = now - RATE_LIMIT_WINDOW_MS;
+    while (this.requestTimestamps.length > 0 && this.requestTimestamps[0] <= cutoff) {
+      this.requestTimestamps.shift();
+    }
+    if (this.requestTimestamps.length >= this.maxRequestsPerMinute) {
+      const retrySec = Math.max(
+        1,
+        Math.ceil((this.requestTimestamps[0] + RATE_LIMIT_WINDOW_MS - now) / 1000),
+      );
+      console.warn(
+        `[${this.label}] rate limit reached (${this.maxRequestsPerMinute}/min); skipping call (retry in ${retrySec}s)`,
+      );
+      return false;
+    }
+    this.requestTimestamps.push(now);
+    return true;
+  }
+
   private async generateJson<T>(opts: JsonCallOptions): Promise<T | null> {
+    if (!this.tryConsumeRateLimit()) return null;
     const startedAt = Date.now();
     const effectiveTimeoutMs = Math.max(opts.timeoutMs, this.minTimeoutMs);
     const maxOutputTokens = Math.max(opts.maxOutputTokens, this.minMaxOutputTokens);

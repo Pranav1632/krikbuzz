@@ -368,6 +368,7 @@ describe('LLM provider selection + mock provider', () => {
     expect(p2a.model).toBe('gemini/gemini-4-hydrogen-xhigh');
     expect(p2a.reasoningEffort).toBe('low');
     expect(p2a.maxConcurrency).toBe(3);
+    expect(p2a.maxRequestsPerMinute).toBe(3);
 
     // Unset mode + key also auto-selects plan2api; env overrides apply.
     delete (globalThis as Record<string, unknown>).__kbLlm;
@@ -393,6 +394,15 @@ describe('LLM provider selection + mock provider', () => {
     expect(new Plan2ApiProvider('k', { maxConcurrency: 0 }).maxConcurrency).toBe(1);
     process.env.PLAN2API_MAX_CONCURRENCY = 'lots';
     expect(new Plan2ApiProvider('k').maxConcurrency).toBe(3);
+
+    // RPM override: 0 disables, positive integers clamped to 1000, invalid/negative falls back to 3.
+    process.env.PLAN2API_MAX_RPM = '10';
+    expect(new Plan2ApiProvider('k').maxRequestsPerMinute).toBe(10);
+    process.env.PLAN2API_MAX_RPM = '0';
+    expect(new Plan2ApiProvider('k').maxRequestsPerMinute).toBe(0);
+    process.env.PLAN2API_MAX_RPM = '-5';
+    expect(new Plan2ApiProvider('k').maxRequestsPerMinute).toBe(3);
+    delete process.env.PLAN2API_MAX_RPM;
   });
 
   it('keeps mandatory AI on plan2api even when /admin or LLM_MODE pauses per-ball commentary', () => {
@@ -445,6 +455,7 @@ describe('LLM provider selection + mock provider', () => {
       expect(rr.model).toBe('google/gemma-4-31b-it:free');
       expect(rr.reasoningEffort).toBeNull();
       expect(rr.minMaxOutputTokens).toBe(1024);
+      expect(rr.maxRequestsPerMinute).toBe(3);
       expect(getLlmModelLabel(rr)).toBe('google/gemma-4-31b-it:free');
 
       // Mandatory AI also activates outside test mode when only Rapid Router is configured.
@@ -663,7 +674,7 @@ describe('Plan2ApiProvider (OpenAI-compatible gateway)', () => {
       inFlight -= 1;
       return { content: JSON.stringify({ line: 'Tidy single to mid-on.' }) };
     });
-    const provider = new Plan2ApiProvider('k', { baseURL: gw.baseURL, maxConcurrency: 2 });
+    const provider = new Plan2ApiProvider('k', { baseURL: gw.baseURL, maxConcurrency: 2, maxRequestsPerMinute: 0 });
     const results = await Promise.all(
       [1, 2, 3, 4, 5].map(() => provider.generateCommentary({ ball: makeBall() })),
     );
@@ -719,7 +730,7 @@ describe('Plan2ApiProvider (OpenAI-compatible gateway)', () => {
       },
     ];
     const gw = await gateway(() => responses.shift() ?? { content: '{}' });
-    const provider = new Plan2ApiProvider('k', { baseURL: gw.baseURL });
+    const provider = new Plan2ApiProvider('k', { baseURL: gw.baseURL, maxRequestsPerMinute: 0 });
 
     expect(await provider.generateSummary({ facts: SAMPLE_FACTS })).toBeNull();
     expect(await provider.generateSummary({ facts: SAMPLE_FACTS })).toEqual({
@@ -792,6 +803,41 @@ describe('Plan2ApiProvider (OpenAI-compatible gateway)', () => {
       delete process.env.RAPIDROUTER_BASE_URL;
       delete process.env.RAPIDROUTER_MODEL;
       errSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
+  });
+
+  it('enforces the default 3 requests/minute sliding window and recovers after 60 s', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const nowSpy = vi.spyOn(Date, 'now');
+    try {
+      let now = 1_000_000;
+      nowSpy.mockImplementation(() => now);
+      const gw = await gateway(() => ({
+        content: JSON.stringify({ line: 'Clean drive for four.' }),
+      }));
+      const provider = new Plan2ApiProvider('k', { baseURL: gw.baseURL });
+      expect(provider.maxRequestsPerMinute).toBe(3);
+
+      expect(await provider.generateCommentary({ ball: makeBall() })).toBe('Clean drive for four.');
+      now += 10_000;
+      expect(await provider.generateCommentary({ ball: makeBall() })).toBe('Clean drive for four.');
+      now += 10_000;
+      expect(await provider.generateCommentary({ ball: makeBall() })).toBe('Clean drive for four.');
+      expect(gw.requests).toHaveLength(3);
+
+      // 4th call within 60 s is skipped immediately without hitting the gateway.
+      now += 5_000;
+      expect(await provider.generateCommentary({ ball: makeBall() })).toBeNull();
+      expect(gw.requests).toHaveLength(3);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('rate limit reached (3/min)'));
+
+      // After the oldest call ages out of the 60 s window, another call is allowed.
+      now = 1_060_001;
+      expect(await provider.generateCommentary({ ball: makeBall() })).toBe('Clean drive for four.');
+      expect(gw.requests).toHaveLength(4);
+    } finally {
+      nowSpy.mockRestore();
       warnSpy.mockRestore();
     }
   });

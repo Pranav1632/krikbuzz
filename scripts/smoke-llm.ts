@@ -75,12 +75,12 @@ async function main(): Promise<void> {
   const p = provider;
   if (p instanceof FallbackLlmProvider) {
     console.log(
-      `primary: ${p.primary.label} (${p.primary.baseURL} · ${p.primary.model} · reasoning_effort=${p.primary.reasoningEffort ?? '(omitted)'})\n` +
-        `fallback: ${p.fallback.label} (${p.fallback.baseURL} · ${p.fallback.model} · reasoning_effort=${p.fallback.reasoningEffort ?? '(omitted)'} · minMaxTokens=${p.fallback.minMaxOutputTokens})\n`,
+      `primary: ${p.primary.label} (${p.primary.baseURL} · ${p.primary.model} · reasoning_effort=${p.primary.reasoningEffort ?? '(omitted)'} · max_rpm=${p.primary.maxRequestsPerMinute})\n` +
+        `fallback: ${p.fallback.label} (${p.fallback.baseURL} · ${p.fallback.model} · reasoning_effort=${p.fallback.reasoningEffort ?? '(omitted)'} · max_rpm=${p.fallback.maxRequestsPerMinute} · minMaxTokens=${p.fallback.minMaxOutputTokens})\n`,
     );
   } else if (p instanceof Plan2ApiProvider) {
     console.log(
-      `label: ${p.label}\nbaseURL: ${p.baseURL}\nmodel: ${p.model}\nreasoning_effort: ${p.reasoningEffort ?? '(omitted)'}\nmax_concurrency: ${p.maxConcurrency}\nminMaxTokens: ${p.minMaxOutputTokens}\n`,
+      `label: ${p.label}\nbaseURL: ${p.baseURL}\nmodel: ${p.model}\nreasoning_effort: ${p.reasoningEffort ?? '(omitted)'}\nmax_concurrency: ${p.maxConcurrency}\nmax_rpm: ${p.maxRequestsPerMinute}\nminMaxTokens: ${p.minMaxOutputTokens}\n`,
     );
   }
 

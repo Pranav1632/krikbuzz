@@ -1,5 +1,6 @@
 import { MockProvider } from './mock';
 import {
+  DEFAULT_MAX_REQUESTS_PER_MINUTE,
   DEFAULT_PLAN2API_MAX_CONCURRENCY,
   DEFAULT_RAPIDROUTER_BASE_URL,
   DEFAULT_RAPIDROUTER_MIN_MAX_TOKENS,
@@ -36,6 +37,14 @@ function parseRapidRouterMaxConcurrency(): number {
   return Math.min(value, 16);
 }
 
+function parseRapidRouterMaxRpm(): number {
+  const raw = (process.env.RAPIDROUTER_MAX_RPM ?? '').trim();
+  if (!raw) return DEFAULT_MAX_REQUESTS_PER_MINUTE;
+  const value = Number.parseInt(raw, 10);
+  if (!Number.isFinite(value) || value < 0) return DEFAULT_MAX_REQUESTS_PER_MINUTE;
+  return Math.min(value, 1000);
+}
+
 /**
  * Creates the Rapid Router fallback provider using the OpenAI-compatible gateway adapter.
  * Verified live: google/gemma-4-31b-it:free ignores reasoning_effort and always spends
@@ -52,6 +61,7 @@ export function createRapidRouterProvider(apiKey: string): Plan2ApiProvider {
     model: model || DEFAULT_RAPIDROUTER_MODEL,
     reasoningEffort: rawEffort !== undefined ? rawEffort : 'off',
     maxConcurrency: parseRapidRouterMaxConcurrency(),
+    maxRequestsPerMinute: parseRapidRouterMaxRpm(),
     minMaxOutputTokens: DEFAULT_RAPIDROUTER_MIN_MAX_TOKENS,
     minTimeoutMs: DEFAULT_RAPIDROUTER_MIN_TIMEOUT_MS,
   });
