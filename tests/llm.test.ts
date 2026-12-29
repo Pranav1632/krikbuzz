@@ -6,7 +6,14 @@ import type { WireBall } from '@/server/services/ballMapper';
 import type { LlmProvider } from '@/server/llm/types';
 import { MockProvider } from '@/server/llm/mock';
 import { Plan2ApiProvider } from '@/server/llm/plan2api';
-import { getLlmProvider, getMandatoryLlmProvider, resetLlmProvider } from '@/server/llm/provider';
+import {
+  FallbackLlmProvider,
+  createRapidRouterProvider,
+  getLlmModelLabel,
+  getLlmProvider,
+  getMandatoryLlmProvider,
+  resetLlmProvider,
+} from '@/server/llm/provider';
 import { setRuntimeLlmMode } from '@/server/runtimeControls';
 import { fallbackSummary } from '@/server/llm/templates';
 import {
@@ -316,6 +323,11 @@ describe('LLM provider selection + mock provider', () => {
     delete process.env.PLAN2API_MODEL;
     delete process.env.PLAN2API_REASONING_EFFORT;
     delete process.env.PLAN2API_MAX_CONCURRENCY;
+    process.env.RAPIDROUTER_API_KEY = '';
+    delete process.env.RAPIDROUTER_BASE_URL;
+    delete process.env.RAPIDROUTER_MODEL;
+    delete process.env.RAPIDROUTER_REASONING_EFFORT;
+    delete process.env.RAPIDROUTER_MAX_CONCURRENCY;
     delete (globalThis as Record<string, unknown>).__kbLlm;
     setRuntimeLlmMode(null);
     resetLlmProvider();
@@ -412,6 +424,50 @@ describe('LLM provider selection + mock provider', () => {
     } finally {
       (process.env as Record<string, string | undefined>).NODE_ENV = prevEnv;
       setRuntimeLlmMode(null);
+      resetLlmProvider();
+    }
+  });
+
+  it('selects Rapid Router directly when only RAPIDROUTER_API_KEY is set, and chains FallbackLlmProvider when both keys exist', () => {
+    const prevEnv = process.env.NODE_ENV;
+    try {
+      process.env.LLM_MODE = 'plan2api';
+      process.env.PLAN2API_KEY = '';
+      process.env.RAPIDROUTER_API_KEY = 'test-rr-key';
+      resetLlmProvider();
+
+      const direct = getLlmProvider();
+      expect(direct.kind).toBe('plan2api');
+      expect(direct).toBeInstanceOf(Plan2ApiProvider);
+      const rr = direct as Plan2ApiProvider;
+      expect(rr.label).toBe('rapidrouter');
+      expect(rr.baseURL).toBe('https://rapidrouter.ai/api/v1');
+      expect(rr.model).toBe('google/gemma-4-31b-it:free');
+      expect(rr.reasoningEffort).toBeNull();
+      expect(rr.minMaxOutputTokens).toBe(1024);
+      expect(getLlmModelLabel(rr)).toBe('google/gemma-4-31b-it:free');
+
+      // Mandatory AI also activates outside test mode when only Rapid Router is configured.
+      (process.env as Record<string, string | undefined>).NODE_ENV = 'production';
+      process.env.LLM_MODE = 'mock';
+      resetLlmProvider();
+      expect(getLlmProvider().kind).toBe('mock');
+      const mandatory = getMandatoryLlmProvider();
+      expect(mandatory.kind).toBe('plan2api');
+      expect(getLlmModelLabel(mandatory)).toBe('google/gemma-4-31b-it:free');
+
+      // Both keys present => Plan2API primary + Rapid Router fallback.
+      process.env.PLAN2API_KEY = 'test-plan2api-key';
+      process.env.LLM_MODE = 'plan2api';
+      resetLlmProvider();
+      const chained = getLlmProvider();
+      expect(chained).toBeInstanceOf(FallbackLlmProvider);
+      const fb = chained as FallbackLlmProvider;
+      expect(fb.primary.label).toBe('plan2api');
+      expect(fb.fallback.label).toBe('rapidrouter');
+      expect(fb.fallback.model).toBe('google/gemma-4-31b-it:free');
+    } finally {
+      (process.env as Record<string, string | undefined>).NODE_ENV = prevEnv;
       resetLlmProvider();
     }
   });
@@ -683,5 +739,60 @@ describe('Plan2ApiProvider (OpenAI-compatible gateway)', () => {
       answerable: true,
       params: { batter: 'Arjun Sharma' },
     });
+  });
+
+  it('FallbackLlmProvider tries Plan2API first and only calls Rapid Router when primary fails', async () => {
+    const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      let primaryStatus = 200;
+      const primaryGw = await gateway(() =>
+        primaryStatus === 200
+          ? { content: JSON.stringify({ line: 'Primary commentary line.' }) }
+          : { status: 500, raw: { error: { message: 'plan2api down' } } },
+      );
+      const fallbackGw = await gateway(() => ({
+        content: JSON.stringify({ line: 'Rapid Router fallback commentary.' }),
+      }));
+
+      process.env.RAPIDROUTER_BASE_URL = fallbackGw.baseURL;
+      process.env.RAPIDROUTER_MODEL = 'google/gemma-4-31b-it:free';
+      const primary = new Plan2ApiProvider('p2a-key', { baseURL: primaryGw.baseURL });
+      const fallback = createRapidRouterProvider('rr-key');
+      const chained = new FallbackLlmProvider(primary, fallback);
+
+      // 1) Primary succeeds -> fallback is untouched.
+      expect(await chained.generateCommentary({ ball: makeBall() })).toBe('Primary commentary line.');
+      expect(primaryGw.requests).toHaveLength(1);
+      expect(fallbackGw.requests).toHaveLength(0);
+      expect(getLlmModelLabel(chained)).toBe('gemini/gemini-4-hydrogen-xhigh');
+
+      // 2) Primary fails (500) -> automatically falls back to Rapid Router with boosted max_tokens & omitted reasoning_effort.
+      primaryStatus = 500;
+      expect(await chained.generateCommentary({ ball: makeBall() })).toBe('Rapid Router fallback commentary.');
+      expect(primaryGw.requests).toHaveLength(2);
+      expect(fallbackGw.requests).toHaveLength(1);
+      expect(fallbackGw.requests[0].headers.authorization).toBe('Bearer rr-key');
+      expect(fallbackGw.requests[0].body.model).toBe('google/gemma-4-31b-it:free');
+      expect(fallbackGw.requests[0].body.max_tokens).toBe(1024);
+      expect(fallbackGw.requests[0].body.reasoning_effort).toBeUndefined();
+      expect(getLlmModelLabel(chained)).toBe('google/gemma-4-31b-it:free');
+
+      // 3) Both fail -> returns null so callers fall back to deterministic templates.
+      const deadFallback = new Plan2ApiProvider('rr-key', {
+        label: 'rapidrouter',
+        baseURL: 'http://127.0.0.1:9/v1',
+        model: 'google/gemma-4-31b-it:free',
+        reasoningEffort: 'off',
+        minMaxOutputTokens: 1024,
+      });
+      const bothDead = new FallbackLlmProvider(primary, deadFallback);
+      expect(await bothDead.generateCommentary({ ball: makeBall() })).toBeNull();
+    } finally {
+      delete process.env.RAPIDROUTER_BASE_URL;
+      delete process.env.RAPIDROUTER_MODEL;
+      errSpy.mockRestore();
+      warnSpy.mockRestore();
+    }
   });
 });

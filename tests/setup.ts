@@ -9,6 +9,7 @@ process.env.REDIS_URL = '';
 process.env.BUS_MODE = 'local';
 process.env.LLM_MODE = 'mock';
 process.env.PLAN2API_KEY = '';
+process.env.RAPIDROUTER_API_KEY = '';
 process.env.VAPID_PUBLIC_KEY = '';
 process.env.VAPID_PRIVATE_KEY = '';
 process.env.JWT_SECRET = 'test-only-jwt-secret-0123456789abcdef0123456789abcdef';

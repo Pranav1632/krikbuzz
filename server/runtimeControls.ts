@@ -31,7 +31,9 @@ function state(): RuntimeControlsState {
 
 export function getEnvLlmMode(): EffectiveLlmMode {
   const mode = (process.env.LLM_MODE ?? '').trim().toLowerCase();
-  const hasKey = Boolean((process.env.PLAN2API_KEY ?? '').trim());
+  const hasKey = Boolean(
+    (process.env.PLAN2API_KEY ?? '').trim() || (process.env.RAPIDROUTER_API_KEY ?? '').trim(),
+  );
   if (mode === 'mock') return 'mock';
   if (mode === 'plan2api' || (mode === '' && hasKey)) return hasKey ? 'plan2api' : 'mock';
   return 'mock';
@@ -100,6 +102,8 @@ export interface RuntimeControlsSnapshot {
   envLlmMode: EffectiveLlmMode;
   hasPlan2ApiKey: boolean;
   plan2ApiModel: string;
+  hasRapidRouterKey: boolean;
+  rapidRouterModel: string;
   simTargetMs: number;
   simTargetMsOverridden: boolean;
   envSimTargetMs: number;
@@ -114,6 +118,8 @@ export function getRuntimeControlsSnapshot(): RuntimeControlsSnapshot {
     envLlmMode: getEnvLlmMode(),
     hasPlan2ApiKey: Boolean((process.env.PLAN2API_KEY ?? '').trim()),
     plan2ApiModel: (process.env.PLAN2API_MODEL ?? 'gemini/gemini-4-hydrogen-xhigh').trim(),
+    hasRapidRouterKey: Boolean((process.env.RAPIDROUTER_API_KEY ?? '').trim()),
+    rapidRouterModel: (process.env.RAPIDROUTER_MODEL ?? 'google/gemma-4-31b-it:free').trim(),
     simTargetMs: getRuntimeSimTargetMs(),
     simTargetMsOverridden: s.simTargetMsOverride !== null,
     envSimTargetMs: getSimTargetMs(),

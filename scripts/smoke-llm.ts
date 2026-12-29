@@ -7,8 +7,8 @@
 // product uses. Never prints the API key. Exits non-zero if the provider is not live.
 import '../server/env';
 import type { InningsFacts } from '../server/domain/cricket';
-import type { Plan2ApiProvider } from '../server/llm/plan2api';
-import { getLlmProvider } from '../server/llm/provider';
+import { Plan2ApiProvider } from '../server/llm/plan2api';
+import { FallbackLlmProvider, getLlmProvider } from '../server/llm/provider';
 import { allowedNumbersForBall, allowedNumbersForFacts, isGroundedText } from '../server/llm/validators';
 import type { WireBall } from '../server/services/ballMapper';
 
@@ -68,14 +68,21 @@ async function main(): Promise<void> {
   const provider = getLlmProvider();
   console.log(`provider: ${provider.kind}`);
   if (provider.kind !== 'plan2api') {
-    console.error('Plan2API is not active — set PLAN2API_KEY (and LLM_MODE=plan2api) in .env.');
+    console.error('No live LLM provider active — set PLAN2API_KEY and/or RAPIDROUTER_API_KEY (and LLM_MODE=plan2api) in .env.');
     process.exitCode = 1;
     return;
   }
-  const p = provider as Plan2ApiProvider;
-  console.log(
-  `baseURL: ${p.baseURL}\nmodel: ${p.model}\nreasoning_effort: ${p.reasoningEffort ?? '(omitted)'}\nmax_concurrency: ${p.maxConcurrency}\n`,
-);
+  const p = provider;
+  if (p instanceof FallbackLlmProvider) {
+    console.log(
+      `primary: ${p.primary.label} (${p.primary.baseURL} · ${p.primary.model} · reasoning_effort=${p.primary.reasoningEffort ?? '(omitted)'})\n` +
+        `fallback: ${p.fallback.label} (${p.fallback.baseURL} · ${p.fallback.model} · reasoning_effort=${p.fallback.reasoningEffort ?? '(omitted)'} · minMaxTokens=${p.fallback.minMaxOutputTokens})\n`,
+    );
+  } else if (p instanceof Plan2ApiProvider) {
+    console.log(
+      `label: ${p.label}\nbaseURL: ${p.baseURL}\nmodel: ${p.model}\nreasoning_effort: ${p.reasoningEffort ?? '(omitted)'}\nmax_concurrency: ${p.maxConcurrency}\nminMaxTokens: ${p.minMaxOutputTokens}\n`,
+    );
+  }
 
   const results: Record<string, unknown> = {};
 

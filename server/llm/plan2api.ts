@@ -23,6 +23,13 @@ import { NEWS_CATEGORIES, validateNewsAnalysis } from './news';
 
 export const DEFAULT_PLAN2API_BASE_URL = 'https://api.plan2api.com/v1';
 export const DEFAULT_PLAN2API_MODEL = 'gemini/gemini-4-hydrogen-xhigh';
+export const DEFAULT_RAPIDROUTER_BASE_URL = 'https://rapidrouter.ai/api/v1';
+export const DEFAULT_RAPIDROUTER_MODEL = 'google/gemma-4-31b-it:free';
+// Verified live on Rapid Router: google/gemma-4-31b-it:free spends ~175-250 reasoning tokens
+// before emitting JSON even when reasoning_effort is omitted or "none", so small max_tokens caps
+// (e.g. 60-120) truncate inside reasoning and yield empty content. 1024 leaves clean headroom.
+export const DEFAULT_RAPIDROUTER_MIN_MAX_TOKENS = 1024;
+export const DEFAULT_RAPIDROUTER_MIN_TIMEOUT_MS = 25_000;
 // The model name ends in "xhigh", but the gateway accepts `reasoning_effort` per request.
 // Measured: a commentary call took ~42 s / ~9,500 reasoning tokens at the gateway default,
 // vs ~3 s / ~220 with reasoning_effort=low. Low keeps every call inside the latency budget.
@@ -143,10 +150,13 @@ function isResponseFormatRejection(err: unknown): boolean {
  */
 export class Plan2ApiProvider implements LlmProvider {
   readonly kind = 'plan2api' as const;
+  readonly label: string;
   readonly baseURL: string;
   readonly model: string;
   readonly reasoningEffort: Plan2ApiReasoningEffort | null;
   readonly maxConcurrency: number;
+  readonly minMaxOutputTokens: number;
+  readonly minTimeoutMs: number;
   private readonly client: OpenAI;
   private active = 0;
   private readonly waiters: SlotWaiter[] = [];
@@ -154,14 +164,18 @@ export class Plan2ApiProvider implements LlmProvider {
   constructor(
     apiKey: string,
     opts: {
+      label?: string;
       baseURL?: string;
       model?: string;
       reasoningEffort?: string | null;
       maxConcurrency?: number;
+      minMaxOutputTokens?: number;
+      minTimeoutMs?: number;
     } = {},
   ) {
     const baseURL = (opts.baseURL ?? process.env.PLAN2API_BASE_URL ?? DEFAULT_PLAN2API_BASE_URL).trim();
     const model = (opts.model ?? process.env.PLAN2API_MODEL ?? DEFAULT_PLAN2API_MODEL).trim();
+    this.label = (opts.label ?? 'plan2api').trim() || 'plan2api';
     this.baseURL = baseURL || DEFAULT_PLAN2API_BASE_URL;
     this.model = model || DEFAULT_PLAN2API_MODEL;
     this.reasoningEffort =
@@ -172,6 +186,14 @@ export class Plan2ApiProvider implements LlmProvider {
       opts.maxConcurrency !== undefined && Number.isFinite(opts.maxConcurrency)
         ? Math.max(1, Math.min(16, Math.trunc(opts.maxConcurrency)))
         : parseMaxConcurrency(process.env.PLAN2API_MAX_CONCURRENCY);
+    this.minMaxOutputTokens =
+      opts.minMaxOutputTokens !== undefined && Number.isFinite(opts.minMaxOutputTokens)
+        ? Math.max(0, Math.trunc(opts.minMaxOutputTokens))
+        : 0;
+    this.minTimeoutMs =
+      opts.minTimeoutMs !== undefined && Number.isFinite(opts.minTimeoutMs)
+        ? Math.max(0, Math.trunc(opts.minTimeoutMs))
+        : 0;
     this.client = new OpenAI({
       apiKey,
       baseURL: this.baseURL,
@@ -210,14 +232,16 @@ export class Plan2ApiProvider implements LlmProvider {
 
   private async generateJson<T>(opts: JsonCallOptions): Promise<T | null> {
     const startedAt = Date.now();
-    const acquired = await this.acquireSlot(opts.timeoutMs);
+    const effectiveTimeoutMs = Math.max(opts.timeoutMs, this.minTimeoutMs);
+    const maxOutputTokens = Math.max(opts.maxOutputTokens, this.minMaxOutputTokens);
+    const acquired = await this.acquireSlot(effectiveTimeoutMs);
     if (!acquired) {
       console.error(
-        `[plan2api] call failed: all ${this.maxConcurrency} slots busy for ${opts.timeoutMs} ms`,
+        `[${this.label}] call failed: all ${this.maxConcurrency} slots busy for ${effectiveTimeoutMs} ms`,
       );
       return null;
     }
-    const remainingMs = Math.max(1, opts.timeoutMs - (Date.now() - startedAt));
+    const remainingMs = Math.max(1, effectiveTimeoutMs - (Date.now() - startedAt));
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), remainingMs);
     const messages: ChatCompletionMessageParam[] = [
@@ -228,7 +252,7 @@ export class Plan2ApiProvider implements LlmProvider {
       model: this.model,
       messages,
       temperature: opts.temperature ?? 0.4,
-      max_tokens: opts.maxOutputTokens,
+      max_tokens: maxOutputTokens,
       ...(this.reasoningEffort ? { reasoning_effort: this.reasoningEffort } : {}),
     };
     try {
@@ -252,7 +276,7 @@ export class Plan2ApiProvider implements LlmProvider {
       return JSON.parse(stripFences(text)) as T;
     } catch (err) {
       if ((err as { name?: string })?.name !== 'AbortError') {
-        console.error('[plan2api] call failed:', err instanceof Error ? err.message : String(err));
+        console.error(`[${this.label}] call failed:`, err instanceof Error ? err.message : String(err));
       }
       return null;
     } finally {

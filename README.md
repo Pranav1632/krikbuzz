@@ -515,7 +515,7 @@ npm start
 | Data | `DATABASE_URL`, `DATABASE_SSL`, `DATABASE_SSL_INSECURE`, `PG_POOL_MAX`, `REDIS_URL`, `BUS_MODE` | `DATABASE_SSL=true` for Supabase; `DATABASE_SSL_INSECURE=true` only if pooler cert chain fails; blank `REDIS_URL` + `BUS_MODE=local` works single-instance |
 | Auth | `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `ADMIN_NAME`, `SEED_FAN_EMAIL`, `SEED_FAN_PASSWORD`, `SEED_FAN_NAME` | Change defaults for public deployments; `JWT_SECRET >= 32 chars` |
 | Operator Panel | `ADMIN_PANEL_USERNAME`, `ADMIN_PANEL_PASSWORD` | Separate `/admin` login (defaults: `pranav1632`, falls back to `ADMIN_PASSWORD`) |
-| AI | `LLM_MODE`, `PLAN2API_KEY`, `PLAN2API_BASE_URL`, `PLAN2API_MODEL`, `PLAN2API_REASONING_EFFORT`, `PLAN2API_MAX_CONCURRENCY` | `mock` = grounded templates; `plan2api` = live gateway (can also toggle live inside `/admin`) |
+| AI | `LLM_MODE`, `PLAN2API_KEY`, `PLAN2API_BASE_URL`, `PLAN2API_MODEL`, `PLAN2API_REASONING_EFFORT`, `PLAN2API_MAX_CONCURRENCY`, `RAPIDROUTER_API_KEY`, `RAPIDROUTER_BASE_URL`, `RAPIDROUTER_MODEL`, `RAPIDROUTER_MAX_CONCURRENCY` | `mock` = grounded templates; `plan2api` = live gateway with automatic Rapid Router fallback (can also toggle live inside `/admin`) |
 | Demo pace | `SIM_TARGET_MS` | `2000` satisfies strict `<= 3 s` brief rule (`500`–`60000` ms) |
 | Live & News | `LIVE_POLL_MS`, `LIVE_CACHE_FRESH_MS`, `UPSTREAM_TIMEOUT_MS`, `NEWS_POLL_MS`, `NEWS_AI_PER_CYCLE`, `NEWS_RETRY_FALLBACK`, `LIVE_DISABLED`, `NEWS_DISABLED` | Background poller & cache knobs |
 | Push | `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY`, `VAPID_SUBJECT` | Generate via `node -e "console.log(require('web-push').generateVAPIDKeys())"` |
@@ -523,7 +523,7 @@ npm start
 
 > Never commit `.env` or `deploy/.env`. Only `.env.example` and `deploy/env.production.example` (placeholders) are tracked.
 
-> **What is Plan2API?** Plan2API (`https://api.plan2api.com/v1`) is an OpenAI-compatible LLM API gateway used by Krikbuzz to access models (default: `gemini/gemini-4-hydrogen-xhigh`) through a single `Authorization: Bearer <PLAN2API_KEY>` endpoint. Because it speaks the standard `/chat/completions` schema, it can be swapped for any OpenAI-compatible provider (OpenAI, Gemini, Groq, OpenRouter, etc.) simply by changing `PLAN2API_BASE_URL`, `PLAN2API_MODEL`, and `PLAN2API_KEY`.
+> **What is Plan2API?** Plan2API (`https://api.plan2api.com/v1`) is an OpenAI-compatible LLM API gateway used by Krikbuzz to access models (default: `gemini/gemini-4-hydrogen-xhigh`) through a single `Authorization: Bearer <PLAN2API_KEY>` endpoint. When `RAPIDROUTER_API_KEY` is configured, **Rapid Router** (`https://rapidrouter.ai/api/v1`, default `google/gemma-4-31b-it:free`) acts as an automatic fallback whenever Plan2API fails, times out, or returns invalid JSON (and runs standalone if `PLAN2API_KEY` is unset). Because both speak the standard `/chat/completions` schema, either can be swapped for any OpenAI-compatible provider via env vars.
 
 ---
 

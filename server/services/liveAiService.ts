@@ -8,7 +8,7 @@
 //   whenever PLAN2API_KEY is configured), with strict numeric grounding validation and cached results.
 // - Falls back cleanly to grounded templates on missing key, timeout, or grounding rejection.
 
-import { getMandatoryLlmProvider } from '../llm/provider';
+import { getLlmModelLabel, getMandatoryLlmProvider } from '../llm/provider';
 import { isGroundedText, numberSetFromValues } from '../llm/validators';
 import { getLiveMatchDetail, type LiveMatchDetail } from './liveService';
 import type { LiveBatter, LiveBowler, LiveScorecardInnings } from '@/lib/portal-types';
@@ -695,7 +695,7 @@ export async function getLiveMatchInsights(
         if (summaryOk && highlightsOk && noteOk) {
           output = raw;
           source = 'ai';
-          model = (process.env.PLAN2API_MODEL ?? 'gemini/gemini-4-hydrogen-xhigh').trim();
+          model = getLlmModelLabel(provider);
         } else {
           console.warn(`[live-ai] insights for ${match.id} rejected by grounding validator`);
         }

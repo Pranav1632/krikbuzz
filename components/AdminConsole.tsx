@@ -28,6 +28,8 @@ interface ControlsSnapshot {
   envLlmMode: 'plan2api' | 'mock';
   hasPlan2ApiKey: boolean;
   plan2ApiModel: string;
+  hasRapidRouterKey: boolean;
+  rapidRouterModel: string;
   simTargetMs: number;
   simTargetMsOverridden: boolean;
   envSimTargetMs: number;
@@ -421,10 +423,29 @@ export function AdminConsole() {
           <p className="mt-2 text-xs leading-relaxed text-slate-500">
             Controls <span className="font-semibold text-ink">per-ball commentary only</span> to save quota.
             Innings summaries, news desk, Ask routing &amp; moderation always use{' '}
-            <code className="font-mono text-slate-700">{c.plan2ApiModel}</code> when a key is set.
-            Key present:{' '}
-            <span className={c.hasPlan2ApiKey ? 'font-semibold text-emerald-700' : 'font-semibold text-red-600'}>
-              {c.hasPlan2ApiKey ? 'Yes' : 'No'}
+            <code className="font-mono text-slate-700">{c.plan2ApiModel}</code> when a key is set
+            {c.hasRapidRouterKey ? (
+              <>
+                {' '}
+                (fallback:{' '}
+                <code className="font-mono text-slate-700">{c.rapidRouterModel}</code>)
+              </>
+            ) : null}
+            . Key present:{' '}
+            <span
+              className={
+                c.hasPlan2ApiKey || c.hasRapidRouterKey
+                  ? 'font-semibold text-emerald-700'
+                  : 'font-semibold text-red-600'
+              }
+            >
+              {c.hasPlan2ApiKey && c.hasRapidRouterKey
+                ? 'Primary + Fallback'
+                : c.hasPlan2ApiKey
+                  ? 'Primary'
+                  : c.hasRapidRouterKey
+                    ? 'Fallback only'
+                    : 'No'}
             </span>
             {c.llmModeOverridden ? ` (overriding env: ${c.envLlmMode})` : ' (using env default)'}
           </p>
@@ -443,7 +464,7 @@ export function AdminConsole() {
             </button>
             <button
               type="button"
-              disabled={busy !== null || !c.hasPlan2ApiKey}
+              disabled={busy !== null || !(c.hasPlan2ApiKey || c.hasRapidRouterKey)}
               onClick={() => void updateControls('llm-live', { llmMode: 'plan2api' })}
               className={`rounded-md border px-3.5 py-2 text-xs font-semibold disabled:opacity-50 ${
                 c.llmMode === 'plan2api'
@@ -578,7 +599,7 @@ export function AdminConsole() {
           </button>
           <button
             type="button"
-            disabled={busy !== null || !c.hasPlan2ApiKey}
+            disabled={busy !== null || !(c.hasPlan2ApiKey || c.hasRapidRouterKey)}
             onClick={() => void runAction('requeue_news')}
             className="rounded-md border border-line bg-white px-3.5 py-2 text-xs font-semibold text-slate-700 hover:border-slate-300 disabled:opacity-50"
           >

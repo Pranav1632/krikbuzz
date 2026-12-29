@@ -11,7 +11,7 @@
 import type { PoolClient } from 'pg';
 import { query, withTransaction } from '../db';
 import { ApiError } from '../http';
-import { getMandatoryLlmProvider } from '../llm/provider';
+import { getLlmModelLabel, getMandatoryLlmProvider } from '../llm/provider';
 import {
   NEWS_CATEGORIES,
   fallbackNewsAnalysis,
@@ -465,15 +465,16 @@ async function analyzeOne(row: NewsRow, model: string | null): Promise<NewsAiSta
     await saveAnalysis(row.id, fallback, 'fallback', 'fallback');
     return 'fallback';
   }
-  const result = await withTimeout(provider.analyzeNews(input), 12_000);
+  const result = await withTimeout(provider.analyzeNews(input), 25_000);
+  const usedModel = getLlmModelLabel(provider) || model;
   if (result) {
-    await saveAnalysis(row.id, result, 'ai', model);
+    await saveAnalysis(row.id, result, 'ai', usedModel);
     return 'ai';
   }
   // Keep the deterministic fallback already stored at insert time, but refresh it so a row that
   // was inserted before a taxonomy tweak still lands in the right bucket.
   const fallback = fallbackNewsAnalysis(input);
-  await saveAnalysis(row.id, fallback, 'fallback', model);
+  await saveAnalysis(row.id, fallback, 'fallback', usedModel);
   return 'fallback';
 }
 
@@ -537,10 +538,7 @@ export async function analyzePendingNews(limit: number): Promise<number> {
     if (rows.length === 0) return 0;
 
     const provider = getMandatoryLlmProvider();
-    const model =
-      provider.kind === 'plan2api'
-        ? (process.env.PLAN2API_MODEL ?? 'plan2api').trim() || 'plan2api'
-        : 'fallback';
+    const model = getLlmModelLabel(provider);
 
     let processed = 0;
     let aiCount = 0;
